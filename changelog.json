@@ -1,0 +1,18 @@
+{
+    "REAndroid/APKEditor": {
+        "name": "REAndroid/APKEditor",
+        "tag": "V1.4.9",
+        "body": "## What's Changed\r\n* Fix: Merging issue #228 \r\n* Fix: Smali wide register handling #229 \r\n\r\n\r\n**Full Changelog**: https://github.com/REAndroid/APKEditor/compare/V1.4.8...V1.4.9",
+        "html_url": "https://github.com/REAndroid/APKEditor/releases/tag/V1.4.9",
+        "published_at": "2026-05-19T11:25:01+00:00",
+        "source_type": "github"
+    },
+    "MorpheApp/morphe-cli": {
+        "name": "MorpheApp/morphe-desktop",
+        "tag": "v2.6.3",
+        "body": "## [2.6.3](https://github.com/MorpheApp/morphe-desktop/compare/v2.6.2...v2.6.3) (2026-12-03)\n\n\n### Bug Fixes\n\n* Update Patcher dependency ([e4e4f2c](https://github.com/MorpheApp/morphe-desktop/commit/e4e4f2cad7f9da60a61f133c8667d285b450e966))\n",
+        "html_url": "https://github.com/MorpheApp/morphe-desktop/releases/tag/v2.6.3",
+        "published_at": "2026-12-03T08:59:34+00:00",
+        "source_type": "github"
+    }
+}
