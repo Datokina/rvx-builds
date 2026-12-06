@@ -3,14 +3,14 @@ curl_cffi==0.17.0
 environs==15.2.0
 google-play-scraper==1.2.7
 loguru==0.8.0
-packaging==26.3
+packaging==26.4
 pre-commit==4.7.0
 pyaxmlparser==0.3.31
 pydoll-python @ git+https://github.com/IMXEren/pydoll@3.1.0-dev.1
 python-dotenv==1.2.4
 requests==2.34.2
 ruamel.yaml==0.19.1
-semver==3.1.2
+semver==3.2.0
 tenacity==9.2.1
 tqdm==4.70.1
-turbohtml==1.16.4
+turbohtml==1.16.5
