@@ -25,6 +25,7 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 | [EXISTING_DOWNLOADED_APKS ](#existing-downloaded-apks)    |           Already downloaded clean apks           | []                                                                                                       |
 | [GITHUB_PAT](#personal-access-token)                      |             GitHub Token to be used               | None                                                                                                     |
 | [GITLAB_PAT](#personal-access-token)                      |             GitLab Token to be used               | None                                                                                                     |
+| [GIT_HOSTS](#git-hosts)                                   |      Self-hosted git hosts and their kind         | None                                                                                                     |
 | [PROWL_URL](#prowl-browser-service)                       |        Prowl browser-service endpoint              | http://prowl:8191                                                                                        |
 | [PROWL_IMAGE](#prowl-browser-service)                     |        Private Prowl image to pull                 | `.prowl-version` without leading `v`                                                                    |
 | [PROWL_BUILD_CONTEXT](#prowl-browser-service)             |        Prowl source fallback                       | the pinned ref in `.prowl-version`                                                                      |
@@ -33,14 +34,14 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 | [APKEEP_DEVICE_FILE\*](#apkeep-device-configuration)      |     Custom device properties file for APKEEP      | None                                                                                                     |
 | DRY_RUN                                                   |                   Do a dry run                    | False                                                                                                    |
 | [EXTRA_FILES](#extra-files)                               |    Extra files apk to upload in GitHub upload.    | None                                                                                                     |
-| [GLOBAL_CLI_DL\*](#global-resources)                      |     DL for CLI to be used for patching apps.      | [Revanced CLI](https://github.com/revanced/revanced-cli)                                                                        |
+| [GLOBAL_CLI_DL\*](#global-resources)                      |     DL for CLI to be used for patching apps.      | Official CLI for the selected backend                                                                    |
 | [GLOBAL_PATCHES_DL\*](#global-resources)                  |   DL for Patches to be used for patching apps.    | [ReVanced API patches bundle](https://api.revanced.app/v5/patches.rvp)                                                         |
 | [GLOBAL_NORMALIZE_PATCH_NAMES\*](#global-resources)       |   Normalize patch names to lowercase dash-form   | True                                                                                                     |
 | [GLOBAL_KEYSTORE_FILE_NAME\*](#global-keystore-file-name) |       Key file to be used for signing apps        | [Builder's own key](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)                                          |
 | [GLOBAL_OLD_KEY\*](#global-keystore-file-name)            | Whether key was generated with cli v4(new) or not | False [[Builder's own key (v3)](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)]                           |
 | [GLOBAL_OPTIONS_FILE\*](#global-options-file)             |              Options file to be used              | [Builder's options.yml](https://github.com/IMXEren/rvx-builds/blob/main/apks/options.yml)                                       |
 | [GLOBAL_ARCHS_TO_BUILD\*](#global-archs-to-build)         |         Arch to keep in the patched apk.          | All                                                                                                      |
-| [GLOBAL_CLI_ARGSF\*](#cli-arg-compatibility)              |               CLI argument profile                 | revanced-cli                                                                                             |
+| [GLOBAL_CLI_ARGSF\*](#cli-arg-compatibility)              |               CLI argument profile                 | Auto-detect from patch bundles                                                                           |
 | [GLOBAL_CLI_LPARGS\*](#cli-arg-compatibility)             |   Override map for `list-patches` command args    | None                                                                                                     |
 | [GLOBAL_CLI_PARGS\*](#cli-arg-compatibility)              |       Override map for `patch` command args       | None                                                                                                     |
 | [REDDIT_CLIENT_ID](#reddit-client)                        |       Reddit Client ID to patch reddit apps       | None                                                                                                     |
@@ -188,8 +189,16 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    ```
    If you add above. Script will not download the `YouTube` & `YouTube Music` apks from internet and expects an apk in
    `/apks` folder with names `youtube.apk` & `youtube_music.apk` (apk naming format - `<APP_NAME>.apk`) respectively.
+   Local split bundles also work with the same app name and their original extension, such as `youtube.apks`.
 6. <a id="personal-access-token"></a>If you run script again & again. You might hit GitHub/GitLab API limits.
     In that case you can provide your Personal Access Tokens by adding secrets `GITHUB_PAT` and `GITLAB_PAT` in `[custom GitHub secrets](extras.md#custom-secrets)`.
+    `GITHUB_PAT` is sent only to `github.com` and `api.github.com`, and `GITLAB_PAT` only to `gitlab.com`. Tokens for
+    other git hosts go in `GIT_HOSTS`. Tokens are sent only over HTTPS and never forwarded to a different origin.
+
+   ```ini
+    GIT_HOSTS='{codeberg.org: {token_env: CODEBERG_ORG_PAT}, git.example.com: {kind: forgejo, token_env: GIT_EXAMPLE_COM_PAT}}'
+   ```
+
 7. <a id="global-resources"></a>You can provide Direct download to the resource to used for patching apps `.env` file
    or in `ENVS` in `GitHub secrets` in the format -
 
@@ -199,12 +208,42 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    ```
 
    The ReVanced API `.rvp` endpoint is the default patches source because it provides the binary patch bundle directly.
-   GitLab release URLs are also supported for resources. The tool resolves the latest release through GitLab's
-   release API and filters release links/sources with the same asset extension regex used for GitHub.
+   <a id="git-hosts"></a>Repository URLs on GitHub, GitLab, Codeberg and Gitea are also supported for resources. The tool
+   resolves the release through the host's release API and picks the asset matching the resource's file extension.
+   A direct file URL is downloaded as written without selecting a release or looking up release notes.
+   Release API calls retry rate-limit responses up to three total attempts, respecting `Retry-After` and exhausted
+   quota reset headers. Without usable headers, retries wait 60 then 120 seconds. The cooldown is shared by
+   workers on the same host and can be cancelled. The wait budget is 180 seconds, not counting time spent
+   sending requests. If the server requires a longer wait, the request fails rather than retrying early.
+   Ordinary permission failures are not retried.
+   For self-hosted instances, `GIT_HOSTS` accepts an inline YAML mapping with optional `kind` and `token_env` per host.
+   `token_env` names an environment variable, resolved after YAML parsing. Missing or empty variables fail clearly.
+   Literal `token` values also work, but cannot be combined with `token_env` in the same entry.
+   The kind can be `github` (GitHub Enterprise),
+   `gitlab`, `gitea`, `forgejo` or `codeberg`. Explicit settings override the built-in public hosts, followed by the
+   bundled ecosyste.ms registry. Omitting `kind` keeps that lookup, including for token-only entries.
+   For an unknown repository host, the builder checks the GitHub Enterprise, GitLab, Gitea and Forgejo APIs
+   anonymously. Confirmed results and definitive misses are cached per origin for the run. Temporary
+   failures can be retried after a cooldown. Direct file URLs and known unsupported kinds are not probed. Set `kind` explicitly if an instance hides its API or needs a different kind. Codeberg is
+   recognized as a built-in host, while self-hosted instances running its software are detected as Forgejo.
+   Keys must be exact hosts (or host:port), not wildcards. JSON syntax also works.
+   Quoted multiline YAML is supported in `.env` too:
+
+   ```ini
+   GIT_HOSTS='
+   git.example.com:
+     kind: forgejo
+     token_env: GIT_EXAMPLE_COM_PAT
+   codeberg.org:
+     token_env: CODEBERG_ORG_PAT
+   '
+   ```
 
    ```ini
     GLOBAL_CLI_DL=https://gitlab.com/example/revanced-cli
     GLOBAL_PATCHES_DL=https://gitlab.com/example/revanced-patches/-/releases/permalink/latest
+    YOUTUBE_PATCHES_DL=https://codeberg.org/example/morphe-patches
+    GIT_HOSTS='{git.example.com: {kind: gitea}, ghe.example.com: {kind: github}}'
    ```
 
    Resources downloaded from envs and will be used for patching for any **APP_NAME**.
@@ -228,11 +267,11 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
     YOUTUBE_PATCHES_DL=https://gitlab.com/revanced/revanced-patches,https://github.com/indrastorm/Dropped-patches
    ```
 
-   The tool will download all specified patch bundles and apply them together using the ReVanced CLI's multiple `-p` argument support.<br>
+   All bundles must use the same backend and resolve to distinct files.<br>
    If you have want to provide resource locally in the apks folder. You can specify that by mentioning filename
    prefixed with `local://`.<br>
-   _Note_ - The link provided must be direct DLs, unless they are from GitHub or GitLab.<br>
-   _Note_ - If your patches resource are available on GitHub/GitLab and you want to select latest resource without
+   _Note_ - The link provided must be direct DLs, unless they are from a supported git host.<br>
+   _Note_ - If your patches resource are available on a git host and you want to select latest resource without
     excluding pre-release you can add `latest-prerelease` to the URL.<br>
 
    Example:
@@ -240,8 +279,10 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
     YOUTUBE_PATCHES_DL=https://github.com/inotia00/revanced-patches/releases/latest-prerelease
    ```
    For above example tool while selecting latest patches will consider pre-releases/beta too.
-   For GitLab, `latest-prerelease` maps to GitLab's latest release because GitLab releases do not expose a separate
-   pre-release flag in the release API.
+   For GitLab, `latest` excludes releases whose tag or title contains a separated `dev`, `alpha`, `beta`, `rc`,
+   `pre`, `preview`, `snapshot` or `nightly` marker. An explicit API prerelease flag takes precedence when present.
+   `latest-prerelease` includes both stable and development releases. Both selectors skip drafts and upcoming
+   releases and select by release date. Explicit release tags bypass this channel filtering.
     ```ini
     YOUTUBE_PATCHES_DL=https://github.com/inotia00/revanced-patches/releases/latest
    ```
@@ -252,7 +293,14 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    Set `GLOBAL_NORMALIZE_PATCH_NAMES=False` to match patch names exactly as they appear in the source.
 
    <a id="cli-arg-compatibility"></a>CLI argument compatibility profiles and overrides:
-   This builder now supports multiple CLI syntax families and key-value override maps.
+   Leave `CLI_ARGSF` unset to choose the profile from the patch bundles. `.rvp` and legacy `.jar` use ReVanced,
+   `.mpp` uses Morphe, and `.reseam` uses Reseam. For a release with both ReVanced formats, `.rvp` is preferred.
+   Use an exact asset URL to select the legacy `.jar`. An explicit `<APP>_CLI_ARGSF` overrides `GLOBAL_CLI_ARGSF`.
+   Set a profile if a release offers formats for multiple backends. An app's bundles must use one backend.
+   If none of the bundle filenames has a recognized extension and no profile is set, the builder falls back to ReVanced.
+   For an older CLI that needs different arguments, pin it with `CLI_DL` and use the override maps below.
+   If neither `<APP>_CLI_DL` nor `GLOBAL_CLI_DL` is set, the builder uses the selected backend's official CLI.
+   If you copied an older `.env.example`, remove its `GLOBAL_CLI_DL` line to use the automatic default.
 
    ```ini
    GLOBAL_CLI_ARGSF=morphe-cli
@@ -260,10 +308,15 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    ```
 
    Built-in profile values:
-   - `revanced-cli` (default, v6-style list-patches requires `-p/--patches`)
+   - `revanced-cli` (v6-style list-patches requires `-p/--patches`)
    - `morphe-cli` (morphe-style list-patches requires `--patches`)
+   - `reseam-cli` (native Reseam CLI with signed `.reseam` bundles)
 
-   Override maps use unordered `KEY=value` pairs in a single string:
+   Override maps use unordered `KEY=value` pairs in a single string. With current ReVanced and Morphe, use explicit
+   `true` or `false` for listing toggles you override. For example, `INDEX=--index=true` enables indices and
+   `INDEX=--index=false` disables them. Omit the override to keep the profile default.
+
+   Legacy example for a CLI that uses positional patch bundles and these short flags:
 
    ```ini
    GLOBAL_CLI_LPARGS="CMD=list-patches INDEX=-i PACKAGES=-p UNIVERSAL=-u VERSIONS=-v OPTIONS=-o PATCHES=__POSITIONAL__ PATCHES_POST="
@@ -271,15 +324,31 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    ```
 
    `PATCHES_POST` is an optional companion argument appended after every patch bundle (used by ReVanced v6 with `-b`).
+   Java builds ignore `FILTER_PACKAGE_NAME` so the builder can see every patch the CLI may run. Use `PATCH_SELECTION` to select patches.
    `FORCE` is only passed when `<APP_NAME>_VERSION` picks a version other than the recommended one, or when
    the APK version is not listed by the patch bundles. Otherwise the CLI skips patches that do not support the version. Use `EXTRA_FLAGS` for any other flags that should always be passed.
    App-level overrides are also supported and take precedence:
 
    ```ini
    YOUTUBE_CLI_ARGSF=morphe-cli
-   YOUTUBE_CLI_LPARGS="PATCHES=--patches"
+   YOUTUBE_CLI_LPARGS="PATCHES=--patches INDEX=--index=true"
    YOUTUBE_CLI_PARGS="PATCHES=-p STRIPLIBS=--striplibs EXTRA_FLAGS='--continue-on-error'"
    ```
+
+   **Reseam example** (select `youtube` in `PATCH_APPS`):
+
+   ```ini
+   YOUTUBE_CLI_DL=https://github.com/Reseam/reseam/releases/latest
+   YOUTUBE_PATCHES_DL=https://github.com/Reseam/patches/releases/latest
+   ```
+
+   No separate bundle signer or keystore settings are required. For a custom app keystore, use
+   `<APP>_KEYSTORE_FILE_NAME` and, if needed, `<APP>_KEYSTORE_PASSWORD`, `<APP>_KEY_PASSWORD`, or
+   `<APP>_KEYSTORE_ALIAS`. Use the `GLOBAL_` equivalents to set defaults.
+
+   The prebuilt CLI requires an x64 Linux or Windows builder with Java 17 or newer. Outside Docker,
+   install Android SDK Build Tools and set `ANDROID_HOME`. For standalone tools, set `APKSIGNER_JAR`
+   and put `aapt2` on `PATH`. Set `BCPROV_JAR` for BKS keystores if Bouncy Castle is not installed.
 
 8. <a id="global-keystore-file-name"></a>If you don't want to use default keystore. You can provide your own by
    placing it inside `/apks` folder. And adding the filename of `keystore-file` in `.env` file or in `ENVS` in `GitHub
@@ -348,6 +417,8 @@ secrets` in the format -
 
    RAW overrides (Level 3) are applied on top of the merged result, giving you fine-grained control without duplicating entire option files.
 
+   In ReVanced and Morphe, enabled patches that share a name and option key in the same CLI scope must use one value for that key.
+
    Note that this customization isn't available in the `RVX-Builds` tasker project. For now, use the `Universal` option
    for Patch Options to include options.yml entries from all patch resources being used.
 
@@ -394,8 +465,10 @@ secrets` in the format -
     universal patches. Universal patches usually are not enabled by default, so they need
     `ALL` or an explicit `+patch-name` clause. `NONE,+patch-name` selects only the named patch.
 
-    Overrides without a bundle selector apply to every bundle with a matching patch name. To
-    target one bundle, prefix its 1-based position and a colon after `+` or `-`:
+    Within the selected bundles, an unqualified name matches app-specific patches first. If none match,
+    it matches universal patches. Use `+app:clone-app` or `-universal:clone-app` to specify the patch
+    kind. Add a bundle selector first to combine the two, as in `+2:universal:clone-app`.
+    To target one bundle, prefix its 1-based position and a colon after `+` or `-`:
     ```ini
     YOUTUBE_PATCH_SELECTION=DEFAULT,+2:clone-app,-1-3:disable-ads,+^1:some-patch
     ```

@@ -1,34 +1,40 @@
 """Downloader Class."""
 
 import os
-import subprocess
 import zipfile
 from pathlib import Path
 from queue import PriorityQueue
+from shutil import copyfile
 from time import perf_counter
 from typing import Any, Self
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 from loguru import logger
 from tqdm import tqdm
-lazy from curl_cffi import Session
+lazy from curl_cffi import Response, Session
 
+from src.apks.merge import merge_split_apks
 from src.apks.repack import get_apk_version, repack_apks
 from src.app import APP
 from src.exceptions import DownloadError
+from src.githosts import auth_headers
+from src.githosts.base import MAX_REDIRECTS, REDIRECT_STATUSES, same_origin
+from src.patchers import patcher_for
 from src.signals import get_process_cancel_token
 from src.utils import handle_request_response, implement_method, request_timeout, session
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 # Extensions that are always treated as split APK bundles and repacked when a device spec is available.
-SPLIT_APK_EXTENSIONS = {".apkm", ".apks", ".xapk", ".zip"}
+SPLIT_APK_EXTENSIONS = (".apkm", ".apks", ".xapk", ".zip")
+_PREPARED_APKS = "prepared-apks"
+_DIRECT_APKS = "direct-apks"
 
 
 class Downloader(object):
     """Files downloader."""
 
-    def __init__(self: Self, config: RevancedConfig) -> None:
+    def __init__(self: Self, config: BuilderConfig) -> None:
         self._CHUNK_SIZE = 10485760
         self._QUEUE: PriorityQueue[tuple[float, str]] = PriorityQueue()
         self._QUEUE_LENGTH = 0
@@ -53,30 +59,43 @@ class Downloader(object):
         # Some endpoints omit content length, so a non-empty target is the best safe cache signal in that case.
         return not expected_size or existing_size == expected_size
 
-    def _build_download_headers(self: Self, url: str, extra_headers: dict[str, str] | None) -> dict[str, str]:
-        """Build request headers for authenticated and binary artifact downloads."""
-        headers: dict[str, str] = {}
-        if self.config.github_pat and "github" in url:
-            logger.debug("Using GitHub personal access token")
-            headers["Authorization"] = f"token {self.config.github_pat}"
-        # GitLab's API uses a different personal-token header than GitHub's download endpoints.
-        if self.config.gitlab_pat and "gitlab" in url:
-            logger.debug("Using GitLab personal access token")
-            headers["PRIVATE-TOKEN"] = self.config.gitlab_pat
-        if urlparse(url).path.lower().endswith((".rvp", ".mpp")):
-            # Patch bundle endpoints can use content negotiation, so direct downloads request raw binary bytes.
+    def _open_download(self: Self, url: str, client: Session, referer: str | None) -> Response:
+        headers = {"Referer": referer} if referer else {}
+        if urlsplit(url).path.lower().endswith((".rvp", ".mpp")):
+            # Patch bundle endpoints can use content negotiation.
             headers["Accept"] = "application/octet-stream"
-        # Caller-supplied headers, such as APKMirror Referer, intentionally override the generic defaults.
-        if extra_headers:
-            headers.update(extra_headers)
-        return headers
+        credentials = auth_headers(url, self.config)
+        if not credentials:
+            return client.get(url, stream=True, headers=headers, timeout=request_timeout)
+        for _ in range(MAX_REDIRECTS + 1):
+            response = client.get(
+                url,
+                stream=True,
+                headers=headers | credentials,
+                timeout=request_timeout,
+                allow_redirects=False,
+            )
+            link = response.headers.get("location") if response.status_code in REDIRECT_STATUSES else None
+            if not link:
+                return response
+            response.close()
+            target = urljoin(url, link)
+            if urlsplit(target).scheme != "https":
+                msg = "Authenticated download redirect requires HTTPS"
+                raise DownloadError(msg, url=url)
+            if not same_origin(url, target):
+                credentials = {}
+            url = target
+        msg = "Too many authenticated download redirects"
+        raise DownloadError(msg, url=url)
 
     def _download(
         self: Self,
         url: str,
         file_name: str,
         http_session: Session | None = None,
-        extra_headers: dict[str, str] | None = None,
+        *,
+        referer: str | None = None,
     ) -> None:
         """Download a file from url to the configured temp folder.
 
@@ -90,9 +109,8 @@ class Downloader(object):
             Optional HTTP session to use for the request. Defaults to the shared
             plain requests.Session. Pass apkmirror_scraper for APKMirror URLs so
             that Cloudflare challenges are solved transparently.
-        extra_headers : dict[str, str] | None
-            Optional additional headers merged on top of the default headers (e.g.
-            a Referer for APKMirror file downloads to satisfy Cloudflare checks).
+        referer : str | None
+            Download page URL when the source requires a Referer header.
         """
         if not url:
             msg = "No url provided to download"
@@ -107,14 +125,12 @@ class Downloader(object):
         # fall back to the module-level plain requests session.
         effective_session = http_session if http_session is not None else session
 
-        response = effective_session.get(
-            url,
-            stream=True,
-            headers=self._build_download_headers(url, extra_headers),
-            # External artifact hosts occasionally hang; bounded requests let CI fail and retry instead of timing out.
-            timeout=request_timeout,
-        )
-        handle_request_response(response, url)
+        response = self._open_download(url, effective_session, referer)
+        try:
+            handle_request_response(response, url)
+        except Exception:
+            response.close()
+            raise
         total = int(response.headers.get("content-length", 0))
 
         if not self.config.disable_caching:
@@ -186,32 +202,27 @@ class Downloader(object):
         raise NotImplementedError(implement_method)
 
     @staticmethod
-    def _has_split_apk_content(file_path: Path) -> bool:
-        """Peek inside a zip to check if it contains any ``.apk`` entries.
-
-        Used for ``.zip`` extensions that could be anything from a split APK
-        bundle to a compressed patch archive.  ``.apkm`` and ``.xapk`` always
-        skip this check because they are unambiguously split APK containers.
-        """
+    def _apk_content_suffix(file_path: Path) -> str | None:
+        """Distinguish a standalone APK, a split container and an unrelated ZIP."""
         try:
-            with zipfile.ZipFile(file_path) as z:
-                return any(name.endswith(".apk") for name in z.namelist())
+            with zipfile.ZipFile(file_path) as archive:
+                names = archive.namelist()
+                if "AndroidManifest.xml" in names:
+                    return ".apk"
+                if any(name.endswith(".apk") for name in names):
+                    return ".apks"
         except zipfile.BadZipFile:
-            return False
+            pass
+        return None
 
-    def _repack_if_needed(self: Self, file_name: str) -> str:
+    def _repack_if_needed(self: Self, file_name: str, suffix: str) -> str:
         """Always repack split APK bundle extensions when a device spec is available.
 
-        Builds a device-spec-filtered archive from the original file so that
-        oversized APKs (unnecessary archs/densities) are never passed to the
-        patcher.  Preserves the original suffix (``.apkm`` → ``-repack.apkm``,
-        ``.zip`` → ``-repack.zip``) so downstream tools can still recognise
-        the output as the same bundle shape.
+        Keep the filtered archive separate from the original, with its detected split suffix.
         """
         if not self.config.repack_split_apks:
             return file_name
-        _, ext = os.path.splitext(file_name)
-        if ext.lower() not in SPLIT_APK_EXTENSIONS:
+        if suffix not in SPLIT_APK_EXTENSIONS or suffix == ".zip":
             return file_name
         if not self.config.device_spec.exists():
             logger.warning(f"device-spec.json file not found at {self.config.device_spec}")
@@ -220,82 +231,89 @@ class Downloader(object):
         file_path = self.config.temp_folder / file_name
         if not file_path.exists():
             return file_name
-        # ``.zip`` can be any archive; only repack if it actually contains split APKs.
-        if ext.lower() == ".zip" and not self._has_split_apk_content(file_path):
-            return file_name
-
-        base, ext = os.path.splitext(file_name)
-        output_zip_name = f"{base}-repack{ext}"
-        output_zip_path = self.config.temp_folder / output_zip_name
-        if repack_apks(file_path, output_zip_path, self.config.device_spec):
-            # don't delete the original file
-            # because it'll cause cache miss
-            return output_zip_name
+        output = self._prepared_dir(file_name) / f"{file_path.name}-repack{suffix}"
+        if repack_apks(file_path, self.config.temp_folder / output, self.config.device_spec):
+            return str(output)
         logger.error(f"Failed to repack {file_name}")
         return file_name
 
+    def _prepared_dir(self: Self, file_name: str) -> Path:
+        directory = Path(file_name).parent
+        if directory.name != _PREPARED_APKS:
+            directory /= _PREPARED_APKS
+        (self.config.temp_folder / directory).mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def _copy_with_suffix(self: Self, file_name: str, suffix: str) -> str:
+        output = self._prepared_dir(file_name) / (Path(file_name).name + suffix)
+        copyfile(self.config.temp_folder / file_name, self.config.temp_folder / output)
+        return str(output)
+
     def convert_to_apk(self: Self, file_name: str) -> str:
-        """Convert apks to apk."""
-        file_path = self.config.temp_folder.joinpath(file_name)
-        if file_name.endswith(".apk") and self._looks_like_patchable_apk(file_path):
+        """Merge split APKs without modifying the download or local input."""
+        file_path = self.config.temp_folder / file_name
+        if file_path.suffix.lower() == ".apk" and self._looks_like_patchable_apk(file_path):
             return file_name
 
-        input_file_name, output_apk_file = self._prepare_merge_input(file_name)
-        output_path = f"{self.config.temp_folder}/{output_apk_file}"
-        Path(output_path).unlink(missing_ok=True)
-        subprocess.run(
-            [
-                "java",
-                "-jar",
-                f"{self.config.temp_folder}/{self.config.apk_editor}",
-                "m",
-                "-i",
-                f"{self.config.temp_folder}/{input_file_name}",
-                "-o",
-                output_path,
-            ],
-            capture_output=True,
-            check=True,
-        )
+        output = self._prepared_dir(file_name) / f"{file_path.name}-merged.apk"
+        merge_split_apks(self.config.temp_folder / self.config.apk_editor, file_path, self.config.temp_folder / output)
         logger.info(f"Converted {file_name} to apk.")
-        return output_apk_file
+        return str(output)
 
     @staticmethod
     def _looks_like_patchable_apk(file_path: Path) -> bool:
-        """Return whether an `.apk` has the root files that patchers require."""
+        """Distinguish a standalone APK from an archive of APKs."""
         try:
             with zipfile.ZipFile(file_path) as apk_zip:
                 names = set(apk_zip.namelist())
         except zipfile.BadZipFile:
             # A non-zip `.apk` cannot be merged as an XAPK archive, so let the patcher report the bad input directly.
             return True
-        # Split APK/XAPK archives can be misnamed `.apk`; missing root files means APKEditor must merge first.
-        return {"AndroidManifest.xml", "resources.arsc"}.issubset(names)
+        return "AndroidManifest.xml" in names
 
-    def _prepare_merge_input(self: Self, file_name: str) -> tuple[str, str]:
-        """Return the archive input and merged APK output names for APKEditor."""
-        output_apk_file = self.replace_file_extension(file_name, ".apk")
-        if not file_name.endswith(".apk"):
-            return file_name, output_apk_file
+    def _prepare_patch_input(self: Self, file_name: str, app: APP, *, local: bool = False) -> str:
+        """Repack or merge APK inputs according to the selected patcher's input policy."""
+        path = self.config.temp_folder / file_name
+        suffix = path.suffix.lower()
+        if suffix in {"", ".apk", ".zip"} and path.is_file():
+            detected = self._apk_content_suffix(path)
+            if detected == ".apk":
+                return file_name if suffix == detected else self._copy_with_suffix(file_name, detected)
+            suffix = detected or suffix
 
-        # Misnamed XAPK archives need a separate input path so APKEditor can write the real APK to the original name.
-        archive_file_name = self.replace_file_extension(file_name, ".xapk")
-        archive_path = self.config.temp_folder.joinpath(archive_file_name)
-        archive_path.unlink(missing_ok=True)
-        self.config.temp_folder.joinpath(file_name).replace(archive_path)
-        return archive_file_name, output_apk_file
+        file_name = self._repack_if_needed(file_name, suffix)
+        if suffix in patcher_for(app.effective_cli_argsf).split_inputs:
+            if Path(file_name).suffix.lower() == suffix:
+                return file_name
+            return self._copy_with_suffix(file_name, suffix)
+        if local and suffix in {"", ".apk"}:
+            return file_name if suffix else self._copy_with_suffix(file_name, ".apk")
+        return self.convert_to_apk(file_name)
 
-    @staticmethod
-    def replace_file_extension(filename: str, new_extension: str) -> str:
-        """Replace the extension of a file."""
-        base_name, _ = os.path.splitext(filename)
-        return base_name + new_extension
+    def _local_apk_name(self: Self, app: APP) -> str:
+        for suffix in (".apk", *SPLIT_APK_EXTENSIONS, ""):
+            file_name = f"{app.app_name}{suffix}"
+            if (self.config.temp_folder / file_name).is_file():
+                return file_name
+        msg = f"Local APK not found: {self.config.temp_folder / f'{app.app_name}.apk'}"
+        raise DownloadError(msg)
 
-    @staticmethod
-    def _should_patch_download_directly(file_name: str, app: APP) -> bool:
-        """Return whether the downloaded file should be passed to the patcher without APKEditor conversion."""
-        # Only Morphe accepts APKM safely; every other profile keeps the established APKEditor merge path.
-        return file_name.endswith(".apkm") and app.effective_cli_argsf == "morphe-cli"
+    def download_direct_apk(self: Self, app: APP) -> str:
+        """Download an explicit URL and prepare it just like a source-backed APK."""
+        suffix = Path(urlsplit(app.download_dl).path).suffix.lower()
+        extension = suffix if suffix in SPLIT_APK_EXTENSIONS else ".apk"
+        root = Path(_DIRECT_APKS) / APP.generate_filename(app.download_dl)
+        file_name = str(root / f"{app.app_name}{extension}")
+        if not self.config.dry_run:
+            (self.config.temp_folder / root).mkdir(parents=True, exist_ok=True)
+        self.direct_download(app.download_dl, file_name)
+        requested = app.app_version or "latest"
+        app.resolved_version = requested
+        if self.config.dry_run:
+            return file_name
+        prepared = self._prepare_patch_input(file_name, app)
+        self._resolve_version_from_download(prepared, app)
+        return prepared
 
     @staticmethod
     def _has_concrete_version(version: str | None) -> bool:
@@ -324,23 +342,16 @@ class Downloader(object):
         if self.config.dry_run:
             app.resolved_version = requested_version
             return "", ""
-        if app.app_name in self.config.existing_downloaded_apks:
-            logger.debug(f"Will not download {app.app_name} -v{requested_version} from the internet.")
-            app.resolved_version = requested_version
-            return app.app_name, f"local://{app.app_name}"
-        if requested_version != "latest":
+        local = app.app_name in self.config.existing_downloaded_apks
+        if local:
+            file_name = self._local_apk_name(app)
+            app_dl = f"local://{file_name}"
+        elif requested_version != "latest":
             file_name, app_dl = self.specific_version(app, requested_version)
         else:
             file_name, app_dl = self.latest_version(app, **kwargs)
 
-        # Repack before the short-circuit so morphe-cli APKMs also get filtered.
-        file_name = self._repack_if_needed(file_name)
-
-        if self._should_patch_download_directly(file_name, app):
-            # The patcher can consume this input as-is, so conversion would remove the split-package shape it needs.
-            output_file_name = file_name
-        else:
-            output_file_name = self.convert_to_apk(file_name)
+        output_file_name = self._prepare_patch_input(file_name, app, local=local)
 
         # Source pages are preferred, but the resulting APK manifest is the final fallback for unresolved latest URLs.
         self._resolve_version_from_download(output_file_name, app)
@@ -354,7 +365,7 @@ class Downloader(object):
         self._download(dl, file_name)
 
     @staticmethod
-    def extra_downloads(config: RevancedConfig) -> None:
+    def extra_downloads(config: BuilderConfig) -> None:
         """Download extra files specified in EXTRA_FILES.
 
         Supports two formats after the `@` separator:
@@ -365,8 +376,8 @@ class Downloader(object):
 
         Parameters
         ----------
-        config : RevancedConfig
-            The `config` parameter is an instance of the `RevancedConfig` class. It is used to provide
+        config : BuilderConfig
+            The `config` parameter is an instance of the `BuilderConfig` class. It is used to provide
         configuration settings for the download process.
         """
         try:

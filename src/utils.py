@@ -30,7 +30,8 @@ from src.signals import get_process_cancel_token
 
 if TYPE_CHECKING:
     from src.app import APP
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
+    from src.githosts import Release
 
 
 from src.downloader.sources import APK_MIRROR_APK_CHECK
@@ -52,7 +53,6 @@ request_header = {
     "Authorization": "Basic YXBpLWFwa3VwZGF0ZXI6cm01cmNmcnVVakt5MDRzTXB5TVBKWFc4",
     "Content-Type": "application/json",
 }
-default_cli = "https://github.com/revanced/revanced-cli/releases/latest"
 # Prefer ReVanced's API-hosted patch bundle because it exposes the `.rvp` file directly without relying on
 # release pages whose asset metadata may be unavailable or may only contain source archives.
 default_patches = "https://api.revanced.app/v5/patches.rvp"
@@ -71,7 +71,7 @@ session.headers.update(_headers)
 
 updates_file = "updates.json"
 updates_file_url = "https://raw.githubusercontent.com/{github_repository}/{branch_name}/{updates_file}"
-changelogs: dict[str, SourceMetadata] = {}
+changelogs: dict[tuple[str, str], SourceMetadata] = {}
 time_zone = "Asia/Kolkata"
 app_version_key = "app_version"
 patches_versions_key = "patches_versions"
@@ -98,20 +98,21 @@ def update_session_data(user_agent: str | None = None, cookies: list[dict[str, A
         session.cookies.update(to_cookie_jar(cookies))
 
 
-def update_changelog(name: str, response: dict[str, str]) -> None:
-    """The function `update_changelog` updates the changelog file.
+def update_changelog(source: str, release: Release) -> None:
+    """Record the release actually resolved for the configured source."""
+    changelogs[source.strip(), release.tag] = SourceMetadata.from_release(release)
 
-    Parameters
-    ----------
-    name : str
-        A string representing the name of the change or update.
-    response : Dict[str, str]
-        The `response` parameter is a dictionary that contains information about the changes made. The keys
-    in the dictionary represent the type of change (e.g., "bug fix", "feature", "documentation"), and
-    the values represent the specific changes made for each type.
-    """
-    source_metadata = SourceMetadata.for_response(response)
-    changelogs[name] = source_metadata
+
+def patch_changelog_entries(app_dump: dict[str, Any]) -> set[SourceMetadata]:
+    """Find the notes for each downloaded patch bundle, including cached ones."""
+    sources: list[str] = app_dump.get("patches_dl_list", [])
+    versions = {bundle["name"]: bundle["version"] for bundle in app_dump.get("patch_bundles", [])}
+    entries: set[SourceMetadata] = set()
+    for index, source in enumerate(sources, start=1):
+        name = "patches" if len(sources) == 1 else f"patches_{index}"
+        if entry := changelogs.get((source.strip(), versions.get(name, ""))):
+            entries.add(entry)
+    return entries
 
 
 def format_changelog(metadata: SourceMetadata, heading_level: str = "#") -> str:
@@ -141,7 +142,8 @@ def format_changelog(metadata: SourceMetadata, heading_level: str = "#") -> str:
 def write_changelog_to_file(updates_info: dict[str, Any]) -> None:
     """The function `write_changelog_to_file` writes a given changelog json to a file."""
     changelog_doc = ""
-    metadata_list = SourceMetadata.sort_by_latest_release(changelogs.values())
+    records = {entry.html_url: entry for entry in changelogs.values()}
+    metadata_list = SourceMetadata.sort_by_latest_release(records.values())
     for data in metadata_list:
         changelog_doc += format_changelog(data)
     with Path(changelog_file).open("w", encoding="utf_8") as file1:
@@ -157,7 +159,7 @@ def write_changelog_to_file(updates_info: dict[str, Any]) -> None:
         msg = f"Object of type {type(obj).__name__} is not JSON serializable"
         raise TypeError(msg)
 
-    Path(changelog_json_file).write_text(json.dumps(changelogs, default=encoder_default, indent=4) + "\n")
+    Path(changelog_json_file).write_text(json.dumps(records, default=encoder_default, indent=4) + "\n")
     Path(updates_file).write_text(json.dumps(updates_info, indent=4, default=str) + "\n")
 
 
@@ -411,7 +413,7 @@ def _write_obtainium_json_config(
     app_info: tuple[str, str],
     sources_path: Path,
     repo_info: tuple[str, str],
-    config: RevancedConfig,
+    config: BuilderConfig,
 ) -> None:
     """Write an Obtainium JSON app config next to its companion HTML source page."""
     app_name, _html_file_name = app_info
@@ -537,27 +539,12 @@ def generate_per_app_changelog(app_data: dict[str, Any]) -> str:
         lines.append(f"**Build Hash:** {build_hash}")
     lines.append("")
 
-    # Collect all tool URLs (CLI + patches) into a flat list
-    cli_url = app_dump.get("cli_dl", "")
-    patches_urls: list[str] = app_dump.get("patches_dl_list", [])
-    all_urls = [url for url in [*patches_urls, cli_url] if url]
-
-    # Match URLs to changelog entries using metadata.name substring
-    # Copy the global dict so we don't mutate it while iterating
-    remaining = dict(changelogs)
-    matched: list[SourceMetadata] = []
-
-    for url in all_urls:
-        for key, meta in list(remaining.items()):
-            if meta.name in url:
-                matched.append(meta)
-                del remaining[key]
-                break
-
-    # Sort by release date (latest first)
-    matched.sort(key=lambda m: m.published_at, reverse=True)
-
-    lines.extend(format_changelog(meta, heading_level="##") for meta in matched)
+    matched = patch_changelog_entries(app_dump)
+    cli_url = app_dump.get("cli_dl", "").strip()
+    cli_version = app_dump.get("resource", {}).get("cli", {}).get("version", "")
+    if entry := changelogs.get((cli_url, cli_version)):
+        matched.add(entry)
+    lines.extend(format_changelog(meta, heading_level="##") for meta in SourceMetadata.sort_by_latest_release(matched))
 
     return "\n".join(lines)
 
@@ -581,7 +568,7 @@ def write_per_app_changelogs(updates_info: dict[str, Any]) -> None:
         file_path.write_text(changelog, encoding="utf_8")
 
 
-def generate_obtainium_export(updates_info: dict[str, Any], config: RevancedConfig) -> None:
+def generate_obtainium_export(updates_info: dict[str, Any], config: BuilderConfig) -> None:
     """Generate HTML files for Obtainium."""
     if not config.obtainium_export and not config.obtainium_gh_private_export:
         return

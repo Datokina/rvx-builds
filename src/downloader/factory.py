@@ -6,19 +6,18 @@ from src.downloader.apkcube import ApkCube
 from src.downloader.apkeep import Apkeep
 from src.downloader.apkmirror import ApkMirror
 from src.downloader.apkpure import ApkPure
-from src.downloader.github import Github
-from src.downloader.gitlab import Gitlab
+from src.downloader.git_release import GitRelease
 from src.downloader.sources import (
     APK_CUBE_BASE_URL,
     APK_MIRROR_BASE_URL,
     APK_PURE_BASE_URL,
     APKEEP,
-    GITHUB_BASE_URL,
     UPTODOWN_SUFFIX,
 )
 from src.downloader.uptodown import UptoDown
 from src.exceptions import DownloadError
-lazy from src.config import RevancedConfig
+from src.githosts import host_for, host_kind
+lazy from src.config import BuilderConfig
 lazy from src.downloader.download import Downloader
 
 
@@ -26,7 +25,7 @@ class DownloaderFactory(object):
     """Downloader Factory."""
 
     @staticmethod
-    def create_downloader(config: RevancedConfig, apk_source: str) -> Downloader:
+    def create_downloader(config: BuilderConfig, apk_source: str) -> Downloader:
         """Returns appropriate downloader.
 
         Args:
@@ -34,11 +33,8 @@ class DownloaderFactory(object):
             config : Config
             apk_source : Source URL for APK
         """
-        if apk_source.startswith(GITHUB_BASE_URL):
-            return Github(config)
-        # GitLab app sources need release-asset discovery instead of generic HTML scraping.
-        if Gitlab.is_gitlab_url(apk_source):
-            return Gitlab(config)
+        if host_kind(apk_source, config):
+            return GitRelease(config)
         if apk_source.endswith(UPTODOWN_SUFFIX):
             return UptoDown(config)
         if apk_source.startswith(APK_MIRROR_BASE_URL):
@@ -49,6 +45,8 @@ class DownloaderFactory(object):
             return ApkCube(config)
         if apk_source.startswith(APKEEP):
             return Apkeep(config)
+        if host_for(apk_source, config) is not None:
+            return GitRelease(config)
         msg = "No download factory found."
         raise DownloadError(msg, url=apk_source)
 

@@ -4,26 +4,26 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
-import requests
 from environs import Env
 from loguru import logger
 
 from main import get_app
-from src.config import RevancedConfig
-from src.downloader.github import Github
-from src.downloader.gitlab import Gitlab
+from src.config import BuilderConfig
 from src.manager.github import GitHubManager
 from src.metadata import SourceMetadata
 from src.utils import (
     default_build,
     format_changelog,
-    handle_request_response,
+    patch_changelog_entries,
     patches_dl_list_key,
     patches_versions_key,
     pbundles_norm_hashes_key,
-    request_timeout,
 )
+
+if TYPE_CHECKING:
+    from src.app import ResourceCache
 
 
 class BuildReason(Enum):
@@ -45,6 +45,7 @@ class AppBuildInfo:
     new_versions: list[str] = field(default_factory=list)
     old_sources: list[str] = field(default_factory=list)
     new_sources: list[str] = field(default_factory=list)
+    releases: set[SourceMetadata] = field(default_factory=set)
 
     def get_summary(self) -> str:
         """Get a human-readable summary of the build reason."""
@@ -158,9 +159,9 @@ def check_if_build_is_required() -> bool:
     """Read resource version and determine which apps need rebuilding."""
     env = Env()
     env.read_env()
-    config = RevancedConfig(env)
+    config = BuilderConfig(env)
     build_infos: list[AppBuildInfo] = []
-    resource_cache: dict[str, tuple[str, str]] = {}
+    resource_cache: ResourceCache = {}
     resource_lock = Lock()
     github_manager = GitHubManager(env)
 
@@ -208,6 +209,7 @@ def check_if_build_is_required() -> bool:
                 new_versions=new_patches_versions,
                 old_sources=old_patches_sources,
                 new_sources=new_patches_sources,
+                releases=patch_changelog_entries(app_obj.for_dump()),
             )
             build_infos.append(build_info)
             logger.debug(f"{app_name} needs rebuild: {reason.value}")
@@ -218,57 +220,14 @@ def check_if_build_is_required() -> bool:
     if build_infos:
         app_names = [info.app_name for info in build_infos]
         print(f"PATCH_APPS={','.join(app_names)}")  # noqa: T201
-        write_patch_updates_changelog(config, build_infos)
+        write_patch_updates_changelog(build_infos)
         return True
     return False
 
 
-def _fetch_metadata(url: str, config: RevancedConfig) -> SourceMetadata:
-    """Fetch release metadata from a GitHub or GitLab tool URL."""
-    if Gitlab.is_gitlab_url(url):
-        return _fetch_gitlab_metadata(url, config.gitlab_pat)
-    return _fetch_github_metadata(url, config.github_pat)
-
-
-def _fetch_github_metadata(url: str, token: str | None) -> SourceMetadata:
-    """Fetch release metadata from a GitHub tool URL."""
-    owner, repo_name, release_tag = Github._extract_repo_owner_and_tag(url, token)  # noqa: SLF001
-    repo_url = f"https://api.github.com/repos/{owner}/{repo_name}/releases/{release_tag}"
-    logger.debug(f"Fetching metadata from {repo_url}")
-    response = requests.get(repo_url, headers=Github._get_headers(token), timeout=request_timeout)  # noqa: SLF001
-    handle_request_response(response, repo_url)
-    return SourceMetadata.for_response(response.json())
-
-
-def _fetch_gitlab_metadata(url: str, token: str | None) -> SourceMetadata:
-    """Fetch release metadata from a GitLab tool URL."""
-    base_url, project_path, release_ref = Gitlab._extract_project_and_tag(url)  # noqa: SLF001
-    api_url = Gitlab._get_release_api_url(base_url, project_path, release_ref)  # noqa: SLF001
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["PRIVATE-TOKEN"] = token
-    logger.debug(f"Fetching metadata from {api_url}")
-    response = requests.get(api_url, headers=headers, timeout=request_timeout)
-    handle_request_response(response, api_url)
-    normalized = Gitlab._normalize_changelog_response(  # noqa: SLF001
-        base_url,
-        project_path,
-        response.json(),
-    )
-    return SourceMetadata.for_response(normalized)
-
-
-def write_patch_updates_changelog(config: RevancedConfig, apps: list[AppBuildInfo]) -> None:
-    """Write patch updates changelog."""
-    patches_dl_set: set[str] = set()
-    for app_obj in apps:
-        for dl in app_obj.new_sources:
-            if SourceMetadata.is_valid_source(dl):
-                patches_dl_set.add(dl)
-
-    metadata_set: set[SourceMetadata] = set()
-    for dl in patches_dl_set:
-        metadata_set.add(_fetch_metadata(dl, config))
+def write_patch_updates_changelog(apps: list[AppBuildInfo]) -> None:
+    """Write notes from the patch releases that were actually downloaded."""
+    metadata_set = {release for app in apps for release in app.releases}
 
     changelog_doc = ""
     changelog_doc_file = "patch-updates.md"

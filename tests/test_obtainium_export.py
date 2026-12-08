@@ -16,7 +16,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from src.app import APP
-from src.metadata import GithubSourceMetadata, SourceMetadata  # noqa: F401
+from src.githosts import HostKind
+from src.metadata import SourceMetadata
 from src.utils import (
     generate_obtainium_export,
     generate_per_app_changelog,
@@ -25,7 +26,7 @@ from src.utils import (
 )
 
 if TYPE_CHECKING:
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
 
 
 class _Env:
@@ -44,7 +45,7 @@ class _Env:
 
 def _app_with_patch_bundles(second_bundle_version: str) -> APP:
     """Build the minimum APP-shaped object needed to exercise output filename generation."""
-    # APP initialization needs a full RevancedConfig, so allocate an instance and set only fields this method reads.
+    # APP initialization needs a full BuilderConfig, so allocate an instance and set only fields this method reads.
     app = APP.__new__(APP)
     app.app_name = "youtube"
     app.app_version = "20.47.62"
@@ -101,7 +102,7 @@ class ObtainiumExportTests(TestCase):
         """GitHub asset versions retain upstream version and add a per-version revision."""
         with TemporaryDirectory() as temp_dir, chdir(temp_dir):
             config = cast(
-                "RevancedConfig",
+                "BuilderConfig",
                 SimpleNamespace(
                     obtainium_export=True,
                     obtainium_gh_private_export="owner/index",
@@ -134,7 +135,7 @@ class ObtainiumExportTests(TestCase):
         with TemporaryDirectory() as temp_dir, chdir(temp_dir):
             # This config mirrors the runtime fields used by generate_obtainium_export without booting Env.
             config = cast(
-                "RevancedConfig",
+                "BuilderConfig",
                 SimpleNamespace(
                     obtainium_export=True,
                     obtainium_github_tag="release tag",
@@ -164,23 +165,25 @@ class ChangelogGeneratorTests(TestCase):
 
     def test_generate_per_app_changelog_with_changelogs(self: Self) -> None:
         """Changelog with GitHub-sourced tools should render full Markdown."""
-        cli_meta = GithubSourceMetadata(
+        cli_meta = SourceMetadata(
             name="revanced/revanced-cli",
             tag="v6.0.0",
             body="Release notes for CLI",
             html_url="https://github.com/revanced/revanced-cli/releases/tag/v6.0.0",
             published_at=datetime(2025, 1, 1, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
         )
-        patches_meta = GithubSourceMetadata(
+        patches_meta = SourceMetadata(
             name="revanced/revanced-patches",
             tag="v5.0.0",
             body="Patch release notes",
             html_url="https://github.com/revanced/revanced-patches/releases/tag/v5.0.0",
             published_at=datetime(2025, 1, 2, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
         )
-        changelogs: dict[str, GithubSourceMetadata] = {
-            "revanced/revanced-cli": cli_meta,
-            "revanced/revanced-patches": patches_meta,
+        changelogs = {
+            ("https://github.com/revanced/revanced-cli/releases/latest", "v6.0.0"): cli_meta,
+            ("https://github.com/revanced/revanced-patches/releases/latest", "v5.0.0"): patches_meta,
         }
 
         app_data = {
@@ -192,6 +195,8 @@ class ChangelogGeneratorTests(TestCase):
                 "app_name": "YouTube",
                 "cli_dl": "https://github.com/revanced/revanced-cli/releases/latest",
                 "patches_dl_list": ["https://github.com/revanced/revanced-patches/releases/latest"],
+                "patch_bundles": [{"name": "patches", "version": "v5.0.0"}],
+                "resource": {"cli": {"version": "v6.0.0"}},
             },
         }
 
@@ -219,6 +224,67 @@ class ChangelogGeneratorTests(TestCase):
             result.index("revanced/revanced-cli"),
         )
 
+    def test_changelog_matches_exact_host_and_repository(self: Self) -> None:
+        """Identical repository names on different forges cannot mix changelogs."""
+        github = SourceMetadata(
+            name="owner/patches",
+            tag="v1",
+            body="GitHub notes",
+            html_url="https://github.com/owner/patches/releases/tag/v1",
+            published_at=datetime(2025, 1, 1, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
+        )
+        codeberg = SourceMetadata(
+            name="owner/patches",
+            tag="v2",
+            body="Codeberg notes",
+            html_url="https://codeberg.org/owner/patches/releases/tag/v2",
+            published_at=datetime(2025, 1, 2, tzinfo=UTC),
+            source_type=HostKind.CODEBERG,
+        )
+        records = {
+            ("https://github.com/owner/patches/releases/latest", "v1"): github,
+            ("https://codeberg.org/owner/patches/releases/latest", "v2"): codeberg,
+        }
+        with patch.dict("src.utils.changelogs", records, clear=True):
+            result = generate_per_app_changelog(
+                {
+                    "app_dump": {
+                        "patches_dl_list": ["https://codeberg.org/owner/patches/releases/latest"],
+                        "patch_bundles": [{"name": "patches", "version": "v2"}],
+                        "cli_dl": "https://github.com/owner/patches-extra",
+                    },
+                },
+            )
+        self.assertIn("Codeberg notes", result)
+        self.assertNotIn("GitHub notes", result)
+
+    def test_notes_follow_the_downloaded_version_of_the_same_source(self: Self) -> None:
+        """A fresh resolution of latest cannot overwrite the notes of a cached release."""
+        source = "https://github.com/example/patches/releases/latest"
+        records = {
+            (source, tag): SourceMetadata(
+                "example/patches",
+                tag,
+                f"{tag} notes",
+                f"https://github.com/example/patches/releases/tag/{tag}",
+                datetime(2025, 1, 1, tzinfo=UTC),
+                HostKind.GITHUB,
+            )
+            for tag in ("v1", "v2")
+        }
+        with patch.dict("src.utils.changelogs", records, clear=True):
+            notes = generate_per_app_changelog(
+                {
+                    "app_dump": {
+                        "patches_dl_list": [source],
+                        "patch_bundles": [{"name": "patches", "version": "v1"}],
+                    },
+                },
+            )
+        self.assertIn("v1 notes", notes)
+        self.assertNotIn("v2 notes", notes)
+
     def test_generate_per_app_changelog_missing_tool(self: Self) -> None:
         """Tools without changelog data should show 'Changelog not available'."""
         app_data = {
@@ -238,12 +304,13 @@ class ChangelogGeneratorTests(TestCase):
 
     def test_generate_per_app_changelog_multiple_patches(self: Self) -> None:
         """Multiple patch bundles should be numbered Patches-1, Patches-2, etc."""
-        meta = GithubSourceMetadata(
+        meta = SourceMetadata(
             name="revanced/revanced-cli",
             tag="v6.0.0",
             body="Notes",
             html_url="https://github.com/revanced/revanced-cli/releases/tag/v6.0.0",
             published_at=datetime(2025, 1, 1, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
         )
 
         app_data = {
@@ -252,6 +319,7 @@ class ChangelogGeneratorTests(TestCase):
             "app_dump": {
                 "app_name": "MultiPatch",
                 "cli_dl": "https://github.com/revanced/revanced-cli/releases/latest",
+                "resource": {"cli": {"version": "v6.0.0"}},
                 "patches_dl_list": [
                     "https://github.com/owner/patches-one/releases/latest",
                     "https://github.com/owner/patches-two/releases/latest",
@@ -259,7 +327,11 @@ class ChangelogGeneratorTests(TestCase):
             },
         }
 
-        with patch.dict("src.utils.changelogs", {"revanced/revanced-cli": meta}, clear=True):
+        with patch.dict(
+            "src.utils.changelogs",
+            {("https://github.com/revanced/revanced-cli/releases/latest", "v6.0.0"): meta},
+            clear=True,
+        ):
             result = generate_per_app_changelog(app_data)
 
         self.assertIn("## revanced/revanced-cli", result)
@@ -269,12 +341,13 @@ class ChangelogGeneratorTests(TestCase):
     def test_write_per_app_changelogs_creates_files(self: Self) -> None:
         """Create per-app changelog files for apps with output filenames."""
         with TemporaryDirectory() as temp_dir, chdir(temp_dir):
-            meta = GithubSourceMetadata(
+            meta = SourceMetadata(
                 name="revanced/revanced-cli",
                 tag="v6.0.0",
                 body="Notes",
                 html_url="https://github.com/revanced/revanced-cli/releases/tag/v6.0.0",
                 published_at=datetime(2025, 1, 1, tzinfo=UTC),
+                source_type=HostKind.GITHUB,
             )
 
             updates_info = {
@@ -284,6 +357,7 @@ class ChangelogGeneratorTests(TestCase):
                     "app_dump": {
                         "app_name": "YouTube",
                         "cli_dl": "https://github.com/revanced/revanced-cli/releases/latest",
+                        "resource": {"cli": {"version": "v6.0.0"}},
                         "patches_dl_list": [],
                     },
                 },
@@ -296,7 +370,11 @@ class ChangelogGeneratorTests(TestCase):
             # Ensure parent directory exists (mkdir in write_per_app_changelogs uses exist_ok without parents)
             Path(temp_dir, "obtainium_sources").mkdir(exist_ok=True)
 
-            with patch.dict("src.utils.changelogs", {"revanced/revanced-cli": meta}, clear=True):
+            with patch.dict(
+                "src.utils.changelogs",
+                {("https://github.com/revanced/revanced-cli/releases/latest", "v6.0.0"): meta},
+                clear=True,
+            ):
                 write_per_app_changelogs(updates_info)
 
             output_path = Path(temp_dir, "obtainium_sources", "changelogs", "YouTube.md")

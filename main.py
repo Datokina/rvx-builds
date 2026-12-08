@@ -8,8 +8,8 @@ from typing import Any
 from environs import Env
 from loguru import logger
 
-from src.app import APP
-from src.config import RevancedConfig
+from src.app import APP, ApkDownloadCache, ResourceCache, ResourceKey
+from src.config import BuilderConfig
 from src.downloader.download import Downloader
 from src.exceptions import AppNotFoundError, BuilderError, PatchesJsonLoadError, PatchingFailedError
 from src.parser import Parser
@@ -28,16 +28,16 @@ from src.utils import (
 
 # Shared cache tuple keeps app-processing helpers explicit without repeating the full nested type.
 AppCaches = tuple[
-    dict[tuple[str, str], tuple[str, str, str]],
-    dict[str, tuple[str, str]],
+    ApkDownloadCache,
+    ResourceCache,
     Lock,
     Lock,
-    dict[str, Lock],
+    dict[ResourceKey, Lock],
     Lock,
 ]
 
 
-def get_app(config: RevancedConfig, app_name: str) -> APP:
+def get_app(config: BuilderConfig, app_name: str) -> APP:
     """Get App object."""
     env_package_name = config.env.str(f"{app_name}_PACKAGE_NAME".upper(), None)
     package_name = env_package_name or Patches.get_package_name(app_name)
@@ -51,7 +51,7 @@ def raise_if_cancelled() -> None:
 
 def process_single_app(
     app_name: str,
-    config: RevancedConfig,
+    config: BuilderConfig,
     caches: AppCaches,
     previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -79,19 +79,16 @@ def process_single_app(
 
         parser.include_exclude_patch(app, app_all_patches, patcher.patches_dict)
         app.build_revision = get_build_revision(previous, app.get_effective_version(), app.get_build_hash())
-        logger.info(app)
+        logger.info("Patching {} version {}", app.app_name, app.get_effective_version())
         app_update_info = save_patch_info(app, {})
         parser.patch_app(app)
     except AppNotFoundError as e:
         logger.info(e)
         raise
     except PatchesJsonLoadError:
-        logger.exception("Patches.json not found")
+        logger.exception("Could not read patch metadata")
         raise
-    except PatchingFailedError as e:
-        logger.exception(e)
-        raise
-    except OperationCancelledError:
+    except (PatchingFailedError, OperationCancelledError):
         raise
     except BuilderError as e:
         logger.exception(f"Failed to build {app_name} because of {e}")
@@ -109,14 +106,17 @@ def _build_caches() -> AppCaches:
 
 def _record_failed_app(app_name: str, error: Exception, failed_apps: list[str]) -> None:
     """Log and remember a failed app without hiding it from the final build result."""
-    logger.exception(f"Error processing {app_name}: {error}")
+    if isinstance(error, PatchingFailedError):
+        logger.error("Error processing {}: {}", app_name, error)
+    else:
+        logger.exception("Error processing {}: {}", app_name, error)
     logger.info(f"{app_name} - FAILED")
     # The build continues collecting independent successes before deciding whether anything usable was produced.
     failed_apps.append(app_name)
 
 
 def _process_apps_sequentially(
-    config: RevancedConfig,
+    config: BuilderConfig,
     caches: AppCaches,
     updates_info: dict[str, Any],
     failed_apps: list[str],
@@ -131,7 +131,7 @@ def _process_apps_sequentially(
 
 
 def _process_apps_in_parallel(
-    config: RevancedConfig,
+    config: BuilderConfig,
     caches: AppCaches,
     updates_info: dict[str, Any],
     failed_apps: list[str],
@@ -181,7 +181,7 @@ def main() -> None:
     """Entry point."""
     env = Env()
     env.read_env()
-    config = RevancedConfig(env)
+    config = BuilderConfig(env)
     updates_info = {}
     failed_apps: list[str] = []
     Downloader.extra_downloads(config)
