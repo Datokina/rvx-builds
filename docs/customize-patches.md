@@ -19,72 +19,74 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 
 ### Global Config
 
-| **Env Name**                                              |                  **Description**                  | **Default**                                                                                              |
-| :-------------------------------------------------------- | :-----------------------------------------------: | :------------------------------------------------------------------------------------------------------- |
-| [PATCH_APPS](#patch-apps)                                 |                Apps to patch/build                | youtube                                                                                                  |
-| [EXISTING_DOWNLOADED_APKS ](#existing-downloaded-apks)    |           Already downloaded clean apks           | []                                                                                                       |
-| [GITHUB_PAT](#personal-access-token)                      |             GitHub Token to be used               | None                                                                                                     |
-| [GITLAB_PAT](#personal-access-token)                      |             GitLab Token to be used               | None                                                                                                     |
-| [GIT_HOSTS](#git-hosts)                                   |      Self-hosted git hosts and their kind         | None                                                                                                     |
-| [PROWL_URL](#prowl-browser-service)                       |        Prowl browser-service endpoint              | http://prowl:8191                                                                                        |
-| [PROWL_IMAGE](#prowl-browser-service)                     |        Private Prowl image to pull                 | `.prowl-version` without leading `v`                                                                    |
-| [PROWL_BUILD_CONTEXT](#prowl-browser-service)             |        Prowl source fallback                       | the pinned ref in `.prowl-version`                                                                      |
-| [PROWL_FONTS_CONTEXT](#prowl-browser-service)             |     Directory containing `fonts.zip`               | None                                                                                                     |
-| [APKEEP_DEVICE_NAME\*](#apkeep-device-configuration)      |  Device profile for APKEEP Google Play downloads  | None                                                                                                     |
-| [APKEEP_DEVICE_FILE\*](#apkeep-device-configuration)      |     Custom device properties file for APKEEP      | None                                                                                                     |
-| DRY_RUN                                                   |                   Do a dry run                    | False                                                                                                    |
-| [EXTRA_FILES](#extra-files)                               |    Extra files apk to upload in GitHub upload.    | None                                                                                                     |
-| [GLOBAL_CLI_DL\*](#global-resources)                      |     DL for CLI to be used for patching apps.      | Official CLI for the selected backend                                                                    |
-| [GLOBAL_PATCHES_DL\*](#global-resources)                  |   DL for Patches to be used for patching apps.    | [ReVanced API patches bundle](https://api.revanced.app/v5/patches.rvp)                                                         |
-| [GLOBAL_NORMALIZE_PATCH_NAMES\*](#global-resources)       |   Normalize patch names to lowercase dash-form   | True                                                                                                     |
-| [GLOBAL_KEYSTORE_FILE_NAME\*](#global-keystore-file-name) |       Key file to be used for signing apps        | [Builder's own key](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)                                          |
-| [GLOBAL_OLD_KEY\*](#global-keystore-file-name)            | Whether key was generated with cli v4(new) or not | False [[Builder's own key (v3)](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)]                           |
-| [GLOBAL_OPTIONS_FILE\*](#global-options-file)             |              Options file to be used              | [Builder's options.yml](https://github.com/IMXEren/rvx-builds/blob/main/apks/options.yml)                                       |
-| [GLOBAL_ARCHS_TO_BUILD\*](#global-archs-to-build)         |         Arch to keep in the patched apk.          | All                                                                                                      |
-| [GLOBAL_CLI_ARGSF\*](#cli-arg-compatibility)              |               CLI argument profile                 | Auto-detect from patch bundles                                                                           |
-| [GLOBAL_CLI_LPARGS\*](#cli-arg-compatibility)             |   Override map for `list-patches` command args    | None                                                                                                     |
-| [GLOBAL_CLI_PARGS\*](#cli-arg-compatibility)              |       Override map for `patch` command args       | None                                                                                                     |
-| [REDDIT_CLIENT_ID](#reddit-client)                        |       Reddit Client ID to patch reddit apps       | None                                                                                                     |
-| [VT_API_KEY](#virus-total)                                |           Virus Total Key to scan APKs            | None                                                                                                     |
-| [TELEGRAM_CHAT_ID](#telegram-support)                     |            Receiver in Telegram upload            | None                                                                                                     |
-| [TELEGRAM_BOT_TOKEN](#telegram-support)                   |          APKs Sender for Telegram upload          | None                                                                                                     |
-| [TELEGRAM_API_ID](#telegram-support)                      |         Used for telegram Authentication          | None                                                                                                     |
-| [TELEGRAM_API_HASH](#telegram-support)                    |         Used for telegram Authentication          | None                                                                                                     |
-| [APPRISE_URL](#apprise)                                   |                   Apprise URL .                   | None                                                                                                     |
-| [APPRISE_NOTIFICATION_TITLE](#apprise)                    |           Apprise Notification Title .            | None                                                                                                     |
-| [APPRISE_NOTIFICATION_BODY](#apprise)                     |            Apprise Notification Body .            | None                                                                                                     |
-| CLI_TEMP_FOLDER_NAME                                      |   Parent folder for per-app CLI temporary files   | patch-source-temporary-files                                                                             |
-| MAX_RESOURCE_WORKERS                                      |     Maximum workers for downloading resources     | 3                                                                                                        |
-| MAX_PARALLEL_APPS                                         |   Maximum number of apps to process in parallel   | 4                                                                                                        |
-| DISABLE_CACHING                                           |       Disable download and resource caching       | False                                                                                                    |
-| [OBTAINIUM_EXPORT](#obtainium)                            |   Export html of apk sources pointing to GitHub   | False                                                                                                    |
-| [OBTAINIUM_GITHUB_TAG](#obtainium)                        |   The release tag to be pointed to on export      | latest                                                                                                   |
-| [OBTAINIUM_GH_PRIVATE_EXPORT](#obtainium)                 |   Push Obtainium sources to a private repo        | None                                                                                                     |
+| **Env Name**                                              |                    **Description**                     | **Default**                                                                                              |
+| :-------------------------------------------------------- | :----------------------------------------------------: | :------------------------------------------------------------------------------------------------------- |
+| [PATCH_APPS](#patch-apps)                                 |                  Apps to patch/build                   | youtube                                                                                                  |
+| [EXISTING_DOWNLOADED_APKS ](#existing-downloaded-apks)    |             Already downloaded clean apks              | []                                                                                                       |
+| [GITHUB_PAT](#personal-access-token)                      |                GitHub Token to be used                 | None                                                                                                     |
+| [GITLAB_PAT](#personal-access-token)                      |                GitLab Token to be used                 | None                                                                                                     |
+| [GIT_HOSTS](#git-hosts)                                   |          Self-hosted git hosts and their kind          | None                                                                                                     |
+| [PROWL_URL](#prowl-browser-service)                       |             Prowl browser-service endpoint             | http://prowl:8191                                                                                        |
+| [PROWL_IMAGE](#prowl-browser-service)                     |              Private Prowl image to pull               | `.prowl-version` without leading `v`                                                                     |
+| [PROWL_BUILD_CONTEXT](#prowl-browser-service)             |                 Prowl source fallback                  | the pinned ref in `.prowl-version`                                                                       |
+| [PROWL_FONTS_CONTEXT](#prowl-browser-service)             |            Directory containing `fonts.zip`            | None                                                                                                     |
+| [APKEEP_DEVICE_NAME\*](#apkeep-device-configuration)      |    Device profile for APKEEP Google Play downloads     | None                                                                                                     |
+| [APKEEP_DEVICE_FILE\*](#apkeep-device-configuration)      |        Custom device properties file for APKEEP        | None                                                                                                     |
+| DRY_RUN                                                   |                      Do a dry run                      | False                                                                                                    |
+| [EXTRA_FILES](#extra-files)                               |      Extra files apk to upload in GitHub upload.       | None                                                                                                     |
+| [GLOBAL_CLI_DL\*](#global-resources)                      |        DL for CLI to be used for patching apps.        | Official CLI for the selected backend                                                                    |
+| [GLOBAL_PATCHES_DL\*](#global-resources)                  |      DL for Patches to be used for patching apps.      | [ReVanced API patches bundle](https://api.revanced.app/v5/patches.rvp)                                   |
+| [GLOBAL_NORMALIZE_PATCH_NAMES\*](#global-resources)       |      Normalize patch names to lowercase dash-form      | True                                                                                                     |
+| [GLOBAL_KEYSTORE_BASE64](#global-keystore-file-name)      |              Inline APK signing keystore               | None                                                                                                     |
+| [GLOBAL_KEYSTORE_FILE_NAME\*](#global-keystore-file-name) |          Key file to be used for signing apps          | [Builder's own key](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)              |
+| [GLOBAL_OLD_KEY\*](#global-keystore-file-name)            |   Whether key was generated with cli v4(new) or not    | False [[Builder's own key (v3)](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)] |
+| [GLOBAL_OPTIONS_FILE\*](#global-options-file)             |                Options file to be used                 | [Builder's options.yml](https://github.com/IMXEren/rvx-builds/blob/main/apks/options.yml)                |
+| [GLOBAL_ARCHS_TO_BUILD\*](#global-archs-to-build)         |            Arch to keep in the patched apk.            | All                                                                                                      |
+| [GLOBAL_CLI_ARGSF\*](#cli-arg-compatibility)              |                  CLI argument profile                  | Auto-detect from patch bundles                                                                           |
+| [GLOBAL_CLI_LPARGS\*](#cli-arg-compatibility)             |      Override map for `list-patches` command args      | None                                                                                                     |
+| [GLOBAL_CLI_PARGS\*](#cli-arg-compatibility)              |         Override map for `patch` command args          | None                                                                                                     |
+| [REDDIT_CLIENT_ID](#reddit-client)                        |         Reddit Client ID to patch reddit apps          | None                                                                                                     |
+| [VT_API_KEY](#virus-total)                                |              Virus Total Key to scan APKs              | None                                                                                                     |
+| [TELEGRAM_CHAT_ID](#telegram-support)                     |              Receiver in Telegram upload               | None                                                                                                     |
+| [TELEGRAM_BOT_TOKEN](#telegram-support)                   |            APKs Sender for Telegram upload             | None                                                                                                     |
+| [TELEGRAM_API_ID](#telegram-support)                      |            Used for telegram Authentication            | None                                                                                                     |
+| [TELEGRAM_API_HASH](#telegram-support)                    |            Used for telegram Authentication            | None                                                                                                     |
+| [APPRISE_URL](#apprise)                                   |                     Apprise URL .                      | None                                                                                                     |
+| [APPRISE_NOTIFICATION_TITLE](#apprise)                    |              Apprise Notification Title .              | None                                                                                                     |
+| [APPRISE_NOTIFICATION_BODY](#apprise)                     |              Apprise Notification Body .               | None                                                                                                     |
+| CLI_TEMP_FOLDER_NAME                                      |     Parent folder for per-app CLI temporary files      | patch-source-temporary-files                                                                             |
+| MAX_RESOURCE_WORKERS                                      |       Maximum workers for downloading resources        | 3                                                                                                        |
+| MAX_PARALLEL_APPS                                         |     Maximum number of apps to process in parallel      | 4                                                                                                        |
+| DISABLE_CACHING                                           | Disable download, APK preparation and resource caching | False                                                                                                    |
+| [OBTAINIUM_EXPORT](#obtainium)                            |     Export html of apk sources pointing to GitHub      | False                                                                                                    |
+| [OBTAINIUM_GITHUB_TAG](#obtainium)                        |       The release tag to be pointed to on export       | latest                                                                                                   |
+| [OBTAINIUM_GH_PRIVATE_EXPORT](#obtainium)                 |        Push Obtainium sources to a private repo        | None                                                                                                     |
 
 `*` - Can be overridden for individual app.
 
 ### App Level Config
 
-| Env Name                                                        |                        Description                        | Default                        |
-| :-------------------------------------------------------------- | :-------------------------------------------------------: | :----------------------------- |
-| [_APP_NAME_\_CLI_DL](#global-resources)                         |     DL for CLI to be used for patching **APP_NAME**.      | GLOBAL_CLI_DL                  |
-| [_APP_NAME_\_PATCHES_DL](#global-resources)                     |   DL for Patches to be used for patching **APP_NAME**.    | GLOBAL_PATCHES_DL              |
-| [_APP_NAME_\_KEYSTORE_FILE_NAME](#global-keystore-file-name)    |       Key file to be used for signing **APP_NAME**.       | GLOBAL_KEYSTORE_FILE_NAME      |
-| [_APP_NAME_\_OLD_KEY](#global-keystore-file-name)               | Whether key used was generated with cli v4 (new) or not.  | GLOBAL_OLD_KEY                 |
-| [_APP_NAME_\_OPTIONS_FILE](#global-options-file)                |           Options file to be used **APP_NAME**.           | GLOBAL_OPTIONS_FILE            |
-| [_APP_NAME_\_OPTIONS_RAW](#global-options-file)                 |     Raw Options (overrides) to be used **APP_NAME**.      | ""                             |
-| [_APP_NAME_\_ARCHS_TO_BUILD](#global-archs-to-build)            |         Arch to keep in the patched **APP_NAME**.         | GLOBAL_ARCHS_TO_BUILD          |
-| [**APP_NAME**\_CLI_ARGSF](#cli-arg-compatibility)               |          CLI argument profile for **APP_NAME**.           | GLOBAL_CLI_ARGSF               |
-| [**APP_NAME**\_CLI_LPARGS](#cli-arg-compatibility)              |     Override map for **APP_NAME** list-patches args.      | GLOBAL_CLI_LPARGS              |
-| [**APP_NAME**\_CLI_PARGS](#cli-arg-compatibility)               |         Override map for **APP_NAME** patch args.         | GLOBAL_CLI_PARGS               |
-| [_APP_NAME_\_NORMALIZE_PATCH_NAMES](#patch-selection)           |   Normalize patch names for **APP_NAME**.                 | GLOBAL_NORMALIZE_PATCH_NAMES    |
-| [_APP_NAME_\_PATCH_SELECTION](#patch-selection)                 |      Patch base and overrides for **APP_NAME**.           | DEFAULT                        |
-| [_APP_NAME_\_VERSION](#app-version)                             |         Version to use for download for patching.         | Recommended by patch resources |
-| [_APP_NAME_\_PACKAGE_NAME\*](#any-patch-apps)                  |           Package name of the app to be patched           | None                           |
-| [_APP_NAME_\_DL_SOURCE\*](#any-patch-apps)                     |     Download source of any of the supported scrapper      | None                           |
-| APP_NAME_APKEEP_DEVICE_NAME                                     |          APKEEP device profile for **APP_NAME**.          | APKEEP_DEVICE_NAME             |
-| APP_NAME_APKEEP_DEVICE_FILE                                     |      APKEEP device properties file for **APP_NAME**.      | APKEEP_DEVICE_FILE             |
-| [_APP_NAME_\_DL\*](#app-dl)                                    |            Direct download Link for clean apk             | None                           |
+| Env Name                                                     |                       Description                        | Default                        |
+| :----------------------------------------------------------- | :------------------------------------------------------: | :----------------------------- |
+| [_APP_NAME_\_CLI_DL](#global-resources)                      |     DL for CLI to be used for patching **APP_NAME**.     | GLOBAL_CLI_DL                  |
+| [_APP_NAME_\_PATCHES_DL](#global-resources)                  |   DL for Patches to be used for patching **APP_NAME**.   | GLOBAL_PATCHES_DL              |
+| [_APP_NAME_\_KEYSTORE_BASE64](#global-keystore-file-name)    |         App-specific inline APK signing keystore         | GLOBAL_KEYSTORE_BASE64         |
+| [_APP_NAME_\_KEYSTORE_FILE_NAME](#global-keystore-file-name) |      Key file to be used for signing **APP_NAME**.       | GLOBAL_KEYSTORE_FILE_NAME      |
+| [_APP_NAME_\_OLD_KEY](#global-keystore-file-name)            | Whether key used was generated with cli v4 (new) or not. | GLOBAL_OLD_KEY                 |
+| [_APP_NAME_\_OPTIONS_FILE](#global-options-file)             |          Options file to be used **APP_NAME**.           | GLOBAL_OPTIONS_FILE            |
+| [_APP_NAME_\_OPTIONS_RAW](#global-options-file)              |     Raw Options (overrides) to be used **APP_NAME**.     | ""                             |
+| [_APP_NAME_\_ARCHS_TO_BUILD](#global-archs-to-build)         |        Arch to keep in the patched **APP_NAME**.         | GLOBAL_ARCHS_TO_BUILD          |
+| [**APP_NAME**\_CLI_ARGSF](#cli-arg-compatibility)            |          CLI argument profile for **APP_NAME**.          | GLOBAL_CLI_ARGSF               |
+| [**APP_NAME**\_CLI_LPARGS](#cli-arg-compatibility)           |     Override map for **APP_NAME** list-patches args.     | GLOBAL_CLI_LPARGS              |
+| [**APP_NAME**\_CLI_PARGS](#cli-arg-compatibility)            |        Override map for **APP_NAME** patch args.         | GLOBAL_CLI_PARGS               |
+| [_APP_NAME_\_NORMALIZE_PATCH_NAMES](#patch-selection)        |         Normalize patch names for **APP_NAME**.          | GLOBAL_NORMALIZE_PATCH_NAMES   |
+| [_APP_NAME_\_PATCH_SELECTION](#patch-selection)              |        Patch base and overrides for **APP_NAME**.        | DEFAULT                        |
+| [_APP_NAME_\_VERSION](#app-version)                          |        Version to use for download for patching.         | Recommended by patch resources |
+| [_APP_NAME_\_PACKAGE_NAME\*](#any-patch-apps)                |          Package name of the app to be patched           | None                           |
+| [_APP_NAME_\_DL_SOURCE\*](#any-patch-apps)                   |     Download source of any of the supported scrapper     | None                           |
+| APP_NAME_APKEEP_DEVICE_NAME                                  |         APKEEP device profile for **APP_NAME**.          | APKEEP_DEVICE_NAME             |
+| APP_NAME_APKEEP_DEVICE_FILE                                  |     APKEEP device properties file for **APP_NAME**.      | APKEEP_DEVICE_FILE             |
+| [_APP_NAME_\_DL\*](#app-dl)                                  |            Direct download Link for clean apk            | None                           |
 
 ## Customization
 
@@ -342,15 +344,38 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    YOUTUBE_PATCHES_DL=https://github.com/Reseam/patches/releases/latest
    ```
 
-   No separate bundle signer or keystore settings are required. For a custom app keystore, use
-   `<APP>_KEYSTORE_FILE_NAME` and, if needed, `<APP>_KEYSTORE_PASSWORD`, `<APP>_KEY_PASSWORD`, or
-   `<APP>_KEYSTORE_ALIAS`. Use the `GLOBAL_` equivalents to set defaults.
+   No separate bundle signer or keystore settings are required. See [APK signing](#global-keystore-file-name) for custom keys.
 
    The prebuilt CLI requires an x64 Linux or Windows builder with Java 17 or newer. Outside Docker,
    install Android SDK Build Tools and set `ANDROID_HOME`. For standalone tools, set `APKSIGNER_JAR`
    and put `aapt2` on `PATH`. Set `BCPROV_JAR` for BKS keystores if Bouncy Castle is not installed.
 
-8. <a id="global-keystore-file-name"></a>If you don't want to use default keystore. You can provide your own by
+8. <a id="global-keystore-file-name"></a>**APK signing**
+
+   To sign with a keystore supplied entirely through the environment, set these variables locally.
+   In GitHub Actions, use individual repository secrets prefixed with `SECRET_`, such as
+   `SECRET_GLOBAL_KEYSTORE_BASE64`. Inline signing works with ReVanced, Morphe and Reseam.
+
+   ```ini
+   GLOBAL_KEYSTORE_BASE64=<base64-encoded-keystore>
+   GLOBAL_KEYSTORE_PASSWORD=<store-password>
+   # GLOBAL_KEY_PASSWORD=<entry-password-if-different>
+   # GLOBAL_KEYSTORE_ALIAS=<alias-if-needed>
+   ```
+
+   Encode an existing PKCS#12, JKS or BKS keystore as base64. On PowerShell, use
+   `[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path './signing.p12').Path))`.
+   Base64 is not encryption. Keep the value and its passwords in secrets, not in Git. The builder
+   uses a temporary file for `apksigner` and removes it after signing. It does not need a keystore
+   file in the checkout. If the entry password is omitted, it defaults to the store password.
+   Do not run the repository's secret export workflow with `ALL` enabled when using signing secrets.
+
+   Use `<APP_NAME>_KEYSTORE_BASE64` and the matching app-prefixed credentials for an app override.
+   An app-level source takes precedence over a global source. Set only one of `KEYSTORE_BASE64`
+   and `KEYSTORE_FILE_NAME` at each scope. `OLD_KEY` does not apply to inline signing.
+
+   Reseam also uses the password and alias settings above for file-based signing.
+   For file-based signing, you can provide your own keystore by
    placing it inside `/apks` folder. And adding the filename of `keystore-file` in `.env` file or in `ENVS` in `GitHub
 secrets` in the format -
    ```ini
@@ -491,17 +516,24 @@ secrets` in the format -
     ```
     Set `GLOBAL_NORMALIZE_PATCH_NAMES=False` or `<APP_NAME>_NORMALIZE_PATCH_NAMES=False`
     to match the source's exact names instead.
-13. <a id="app-version"></a>If you want to build a specific version or latest version. Add `version` in `.env` file
-    or in `ENVS` in `GitHub secrets` in the format -
-    ```ini
-    <APP_NAME>_VERSION=<VERSION>
-    ```
-    Example:
+13. <a id="app-version"></a>**App version**
+
+    - **Unset or empty:** Use the newest version advertised by the patch bundles that the source
+      can provide. If the bundles name no versions, use the source's `latest`.
+    - **Exact version:** Request that version. If the APK manifest can be read and reports a
+      different version, reject the APK.
+    - **`latest`:** Ask the selected source for its newest build without filtering by the patch
+      bundles' version list. APKMirror looks for a stable release. Other sources may return
+      prereleases. Explicit `latest` is experimental and runs the backend with its version-check override.
+
     ```ini
     YOUTUBE_VERSION=17.31.36
-    YOUTUBE_MUSIC_VERSION=X.X.X
-    TWITTER_VERSION=latest # whatever latest is available (including beta)
+    TWITTER_VERSION=latest
     ```
+
+    For direct URLs and local APKs, `latest` uses the supplied artifact and reads its version from
+    the manifest. It does not look for a newer file elsewhere. Build names and metadata use the
+    resolved version when available.
 14. <a id="app-dl"></a>If you have your personal source for apk to be downloaded. You can also provide that and tool
     will not scrape links from apk sources. Add `dl` in `.env` file or in `ENVS` in `GitHub secrets` in
     the format -
@@ -512,7 +544,8 @@ secrets` in the format -
     ```ini
     YOUTUBE_DL=https://d.apkpure.com/b/APK/com.google.android.youtube?version=latest
     ```
-    Note that they are supposed to be direct DLs.
+    Use a direct APK or split archive URL. A concrete version must match the APK manifest when
+    that version can be read. Set `<APP_NAME>_VERSION=latest` to accept the version at that URL.
 15. <a id="telegram-support"></a>For Telegram Upload.
     1. Set up a telegram channel, send a message to it and forward the message to
        this telegram [bot](https://t.me/username_to_id_bot)
@@ -547,7 +580,7 @@ secrets` in the format -
     <img src="https://i.imgur.com/FxOtiGs.png" width="600" style="left">
 
     Here's the [another sample](/.env.example) in file format.<br>
-    `#` are used to comment out lines. For example, `# APP_NAME_VERSION=latest_supported` is simply used to depict the latest supported the patch version.
+    Lines starting with `#` are comments. Leave `APP_NAME_VERSION` unset to use the patch bundles' recommendation.
 
 21. <a id="workflow-permission"></a>Make your Action has write access. If not click here: https://github.com/OWNER/REPO/settings/actions. In the bottom give read and write access to Actions.
 

@@ -13,6 +13,9 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from src._bundle_selector import parse_patch_selection
+from src.apks.artifacts import ApkDownloadCache, ApkDownloadKey, CachedApk, TargetVersionCode, file_id
+from src.apks.signing import signing_key_from_env
+from src.apks.version_selector import LATEST_APK_VERSION, normalize_apk_version
 from src.downloader.sources import APKEEP, apk_sources
 from src.exceptions import BuilderError, DownloadError, PatchingFailedError
 from src.githosts import host_for
@@ -33,8 +36,6 @@ if TYPE_CHECKING:
     from src.apks.version_sorter import VersionCodes
 
 
-type ApkDownloadKey = tuple[str, str, frozenset[str]]
-type ApkDownloadCache = dict[ApkDownloadKey, tuple[str, str, str]]
 type ResourceKey = tuple[str, str | BundleAssetFilter]
 type ResourceCache = dict[ResourceKey, tuple[str, str]]
 
@@ -61,7 +62,7 @@ class APP(object):
         """
         self.app_name = app_name
         # Keep the requested selector separate from the concrete version discovered by a download source.
-        self.app_version: str | None = config.env.str(f"{app_name}_VERSION".upper(), None)
+        self.app_version = normalize_apk_version(config.env.str(f"{app_name}_VERSION".upper(), None))
         self.resolved_version: str | None = None
         # Capture whether the env explicitly set a version, BEFORE patches selects a recommended default.
         self._env_version_set: bool = self.app_version is not None
@@ -90,7 +91,7 @@ class APP(object):
         self.resource: dict[str, dict[str, str]] = {}
         self.patch_bundles: list[dict[str, str]] = []  # Store multiple patch bundles
         self.no_of_patches: int = 0
-        self.keystore_name = config.env.str(f"{app_name}_KEYSTORE_FILE_NAME".upper(), config.global_keystore_name)
+        self.signing_key = signing_key_from_env(config.env, app_name, config.temp_folder)
         self.target_abis: list[str] | None = config.env.list(f"{key}_ARCHS_TO_BUILD", config.global_archs_to_build)
         self.archs_to_build = possible_archs if self.target_abis is None else self.target_abis
         self.options_file = config.env.str(f"{app_name}_OPTIONS_FILE".upper(), config.global_options_file)
@@ -125,19 +126,19 @@ class APP(object):
         self: Self,
         config: BuilderConfig,
         download_cache: ApkDownloadCache,
-        download_lock: Lock,
     ) -> None:
         """Download apk to be patched, skipping if already downloaded (matching source and version)."""
         from src.downloader.download import Downloader  # noqa: PLC0415
         from src.downloader.factory import DownloaderFactory  # noqa: PLC0415
 
-        if self.download_dl:
-            logger.info("Downloading apk to be patched using provided dl")
-            self.download_file_name = Downloader(config).download_direct_apk(self)
-        elif self.app_name in config.existing_downloaded_apks:
-            self.download_file_name, self.download_dl = Downloader(config).download(self.app_version or "latest", self)
-        else:
-            logger.info("Downloading apk to be patched by scrapping")
+        requested = self.app_version or LATEST_APK_VERSION
+        direct = bool(self.download_dl)
+        if not direct and self.app_name in config.existing_downloaded_apks:
+            self.download_file_name, self.download_dl = Downloader(config).download(requested, self)
+            return
+
+        candidates: tuple[str, ...] = ()
+        if not direct:
             if not self.download_source:
                 source = apk_sources.get(self.app_name.lower())
                 self.download_source = (
@@ -146,69 +147,85 @@ class APP(object):
             if not self.download_source:
                 msg = f"No mirror has {self.package_name} for {self.app_name}. Please provide download source in env."
                 raise DownloadError(msg)
-
-            # Version fallback: when env is unset and the patch bundle advertised
-            # compatible versions, try them in descending order if the first attempt 404s.
             if not self._env_version_set and self.compatible_versions:
-                from src.apks.version_fallback import VersionFallback  # noqa: PLC0415
                 from src.patches import Patches  # noqa: PLC0415
 
-                downloader = DownloaderFactory.create_downloader(config=config, apk_source=self.download_source)
-                candidates = Patches.get_compatible_versions(self)
-                self.download_file_name, self.download_dl = VersionFallback.run(
-                    self,
-                    downloader,
-                    candidates,
-                )
-                return
+                candidates = tuple(Patches.get_compatible_versions(self))
 
-            # Get unique cache key for this app. A missing selector has always meant "latest" to Downloader.
-            cache_key = self.get_download_cache_key()
-            requested_version = self.app_version or "latest"
+        if config.disable_caching or config.dry_run:
+            self._fetch_apk(config, requested, direct=direct, candidates=candidates)
+            return
 
-            if config.disable_caching:
-                # Operators use this mode to force fresh APK resolution instead of reusing another app's in-run result.
-                logger.info(f"Caching disabled. Downloading APK for {self.app_name} without cache lookup.")
-                downloader = DownloaderFactory.create_downloader(config=config, apk_source=self.download_source)
-                self.download_file_name, self.download_dl = downloader.download(requested_version, self)
-                return
-
-            # Optimistic cache check (outside lock for better performance)
-            if cache_key in download_cache:
-                logger.info(f"Skipping download. Reusing APK from cache for {self.app_name} ({self.app_version})")
-                self.download_file_name, self.download_dl, self.resolved_version = download_cache[cache_key]
-                return
-
-            # Thread-safe cache check and download
-            with download_lock:
-                # Double-check after acquiring lock to handle race conditions
-                if cache_key in download_cache:
-                    logger.info(f"Skipping download. Reusing APK from cache for {self.app_name} ({self.app_version})")
-                    self.download_file_name, self.download_dl, self.resolved_version = download_cache[cache_key]
+        key = self.get_download_cache_key(config, candidates=candidates, direct=direct)
+        cached = download_cache.entries.get(key)
+        if cached is None:
+            with download_cache.lock_for(key):
+                cached = download_cache.entries.get(key)
+                if cached is None:
+                    self._fetch_apk(config, requested, direct=direct, candidates=candidates)
+                    download_cache.entries[key] = CachedApk(
+                        self.download_file_name,
+                        self.download_dl,
+                        self.get_effective_version(),
+                    )
                     return
+        logger.info(f"Reusing cached APK for {self.app_name} ({self.app_version})")
+        self.download_file_name, self.download_dl = cached.file_name, cached.url
+        self.resolved_version = cached.version
 
-                logger.info(f"Cache miss for {self.app_name} ({self.app_version}). Proceeding with download.")
-                downloader = DownloaderFactory.create_downloader(config=config, apk_source=self.download_source)
-                self.download_file_name, self.download_dl = downloader.download(requested_version, self)
+    def _fetch_apk(self, config: BuilderConfig, requested: str, *, direct: bool, candidates: tuple[str, ...]) -> None:
+        from src.apks.version_fallback import VersionFallback  # noqa: PLC0415
+        from src.downloader.download import Downloader  # noqa: PLC0415
+        from src.downloader.factory import DownloaderFactory  # noqa: PLC0415
 
-                # Cache the concrete version too, so another app reusing a "latest" download gets identical metadata.
-                download_cache[cache_key] = (
-                    self.download_file_name,
-                    self.download_dl,
-                    self.get_effective_version(),
-                )
-                logger.info(f"Added {self.app_name} ({self.app_version}) to download cache.")
+        if direct:
+            self.download_file_name = Downloader(config).download_direct_apk(self)
+            return
+        downloader = DownloaderFactory.create_downloader(config=config, apk_source=self.download_source)
+        if candidates:
+            self.download_file_name, self.download_dl = VersionFallback.run(self, downloader, list(candidates))
+        else:
+            self.download_file_name, self.download_dl = downloader.download(requested, self)
 
     def get_effective_version(self: Self) -> str:
         """Return the downloaded version, falling back to the requested selector when it cannot be discovered."""
-        return getattr(self, "resolved_version", None) or self.app_version or "latest"
+        return getattr(self, "resolved_version", None) or self.app_version or LATEST_APK_VERSION
 
-    def get_download_cache_key(self: Self) -> ApkDownloadKey:
-        """Key the prepared download by source, requested version and preserved split formats."""
-        source = self.download_source
-        version = self.app_version or "latest"
-        identifier = f"{self.package_name}@{version}" if source.startswith(APKEEP) else version
-        return source, identifier, patcher_for(self.effective_cli_argsf).split_inputs
+    def get_download_cache_key(
+        self,
+        config: BuilderConfig,
+        *,
+        candidates: tuple[str, ...] = (),
+        direct: bool = False,
+    ) -> ApkDownloadKey:
+        """Key prepared downloads by source, variant selection and preparation policy."""
+        source = self.download_dl if direct else self.download_source
+        google_play = not direct and source in {APKEEP, f"{APKEEP}:google-play"}
+        profile = (self.apkeep_device_name or "") if google_play else ""
+        properties = (self.apkeep_device_file or "") if google_play else ""
+        property_file = pathlib.Path(properties) if properties else None
+        versions = candidates or (self.app_version or LATEST_APK_VERSION,)
+        # A mirror may resolve through a default ABI outside the requested build list.
+        codes = frozenset(
+            TargetVersionCode(version, abi, code)
+            for version, by_abi in self.compatible_version_codes.items()
+            if LATEST_APK_VERSION in versions or version in versions
+            for abi, version_codes in by_abi.items()
+            for code in version_codes
+        )
+        spec = config.device_spec if config.repack_split_apks else None
+        return ApkDownloadKey(
+            source=source,
+            package=self.package_name,
+            versions=versions,
+            archs=tuple(self.archs_to_build),
+            version_codes=codes,
+            split_inputs=patcher_for(self.effective_cli_argsf).split_inputs,
+            device_spec_id=file_id(spec) if spec is not None and spec.is_file() else None,
+            direct=direct,
+            device_profile=profile,
+            device_properties=file_id(property_file) if property_file and property_file.is_file() else properties,
+        )
 
     def get_cli_temporary_files_path(self: Self, config: BuilderConfig) -> str:
         """Return this app's isolated CLI temp path for tools that support caller-selected temp dirs."""

@@ -3,6 +3,7 @@
 # Cache policy bugs can silently reuse stale artifacts, so these tests exercise the public resource path.
 # ruff: noqa: PT009
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
@@ -11,13 +12,18 @@ from typing import TYPE_CHECKING, Self, cast
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from environs import Env
+
 from src._bundle_selector import PatchBase
+from src.apks.artifacts import ApkDownloadCache, CachedApk
+from src.apks.variant_sorter import Arch
 from src.apks.version_fallback import VersionFallback
-from src.app import APP, ApkDownloadCache, ResourceCache, ResourceKey
+from src.app import APP, ResourceCache, ResourceKey
+from src.config import BuilderConfig
 from src.patchers import DEFAULT_CLI_PROFILE, BundleAssetFilter, patcher_for
+from src.patches import Patches
 
 if TYPE_CHECKING:
-    from src.config import BuilderConfig
     from src.downloader.download import Downloader
 
 
@@ -27,6 +33,7 @@ class AppVersionStateTests(TestCase):
     def test_legacy_patch_lists_use_app_base_with_warning(self: Self) -> None:
         """Old variables use the same app-only base as explicit selections."""
         config = Mock()
+        config.temp_folder = Path("apks")
         config.global_patches_dl = "https://example.test/patches"
         config.global_cli_argsf = "revanced-cli"
         config.global_cli_lpargs = ""
@@ -71,6 +78,24 @@ class AppVersionStateTests(TestCase):
         self.assertIs(PatchBase.APP, app.selection_base)
         self.assertEqual([(True, "universal-patch")], app.selection_overrides)
         warning.assert_not_called()
+
+    def test_explicit_latest_skips_compatible_version_fallback(self) -> None:
+        """An unset selector tries compatible versions, while latest delegates to the mirror."""
+        env = {"DEMO_DL_SOURCE": "https://example.test/demo", "DISABLE_CACHING": "true"}
+        for configured, expected in (("", "2.0"), (" Latest ", "latest"), ("1.0", "1.0")):
+            with self.subTest(configured=configured), patch.dict(os.environ, env | {"DEMO_VERSION": configured}):
+                config = BuilderConfig(Env())
+                app = APP("demo", "app.demo", config)
+                app.compatible_versions = {"1.0", "2.0"}
+                patcher = Patches.__new__(Patches)
+                with patch.object(patcher, "get", return_value=([], "1.0")):
+                    patcher.get_app_configs(app)
+                downloader = Mock()
+                downloader.download.return_value = ("demo.apk", "https://example.test/demo.apk")
+                with patch("src.downloader.factory.DownloaderFactory.create_downloader", return_value=downloader):
+                    app.download_apk_for_patching(config, ApkDownloadCache())
+                downloader.download.assert_called_once_with(expected, app)
+                self.assertEqual(bool(configured), app.experiment)
 
     def test_version_fallback_resolves_candidate_without_overwriting_latest_selector(self: Self) -> None:
         """A successful fallback candidate is concrete download state, not a replacement request selector."""
@@ -124,19 +149,26 @@ class AppVersionStateTests(TestCase):
         app.effective_cli_argsf = "revanced-cli"
         config = cast(
             "BuilderConfig",
-            SimpleNamespace(temp_folder=Path("apks"), dry_run=False, repack_split_apks=False),
+            SimpleNamespace(temp_folder=Path("apks"), dry_run=False, repack_split_apks=False, disable_caching=True),
         )
 
         with (
-            patch("src.downloader.download.Downloader.direct_download"),
+            patch("src.downloader.download.Downloader._download_apk", return_value="YOUTUBE.apk"),
             patch("src.downloader.download.Downloader.convert_to_apk", return_value="YOUTUBE.apk"),
             patch("src.downloader.download.get_apk_version", return_value="20.51.39") as apk_version,
         ):
-            app.download_apk_for_patching(config, {}, Lock())
+            app.download_apk_for_patching(config, ApkDownloadCache())
 
         self.assertEqual("latest", app.app_version)
         self.assertEqual("20.51.39", app.resolved_version)
         apk_version.assert_called_once_with(Path("apks/YOUTUBE.apk"))
+
+
+def _apk_cache_config() -> BuilderConfig:
+    return cast(
+        "BuilderConfig",
+        SimpleNamespace(disable_caching=False, dry_run=False, existing_downloaded_apks=[], repack_split_apks=False),
+    )
 
 
 class AppCachingTests(TestCase):
@@ -199,16 +231,13 @@ class AppCachingTests(TestCase):
         app.package_name = "com.google.android.youtube"
         app.__dict__["_env_version_set"] = True
         app.compatible_versions = set()
-        config = cast("BuilderConfig", SimpleNamespace(disable_caching=False, existing_downloaded_apks=[]))
-        cache: ApkDownloadCache = {
-            (app.download_source, "latest", frozenset()): (
-                "YOUTUBE.apk",
-                "https://example.test/YOUTUBE.apk",
-                "20.51.39",
-            ),
-        }
+        app.archs_to_build = ["arm64-v8a"]
+        app.compatible_version_codes = {}
+        config = _apk_cache_config()
+        cached = CachedApk("YOUTUBE.apk", "https://example.test/YOUTUBE.apk", "20.51.39")
+        cache = ApkDownloadCache({app.get_download_cache_key(config): cached})
 
-        app.download_apk_for_patching(config, cache, Lock())
+        app.download_apk_for_patching(config, cache)
 
         self.assertEqual("latest", app.app_version)
         self.assertEqual("20.51.39", app.resolved_version)
@@ -223,23 +252,48 @@ class AppCachingTests(TestCase):
         app.download_source = "https://example.test/youtube"
         app.__dict__["_env_version_set"] = True
         app.effective_cli_argsf = "revanced-cli"
-        merged_key = app.get_download_cache_key()
-        cache = {merged_key: ("YOUTUBE.apk", "https://example.test/YOUTUBE.apk", "20.51.39")}
-        config = cast("BuilderConfig", SimpleNamespace(disable_caching=False, existing_downloaded_apks=[]))
+        app.package_name = "com.google.android.youtube"
+        app.compatible_versions = set()
+        app.archs_to_build = ["arm64-v8a"]
+        app.compatible_version_codes = {}
+        config = _apk_cache_config()
+        merged_key = app.get_download_cache_key(config)
+        cache = ApkDownloadCache({merged_key: CachedApk("YOUTUBE.apk", "https://example.test/YOUTUBE.apk", "20.51.39")})
 
         app.effective_cli_argsf = "morphe-cli"
-        morphe_key = app.get_download_cache_key()
+        morphe_key = app.get_download_cache_key(config)
         downloader = Mock()
         downloader.download.return_value = ("YOUTUBE.apkm", "https://example.test/YOUTUBE.apkm")
         with patch("src.downloader.factory.DownloaderFactory.create_downloader", return_value=downloader):
-            app.download_apk_for_patching(config, cache, Lock())
+            app.download_apk_for_patching(config, cache)
         self.assertEqual("YOUTUBE.apkm", app.download_file_name)
-        self.assertEqual({merged_key, morphe_key}, set(cache))
+        self.assertEqual({merged_key, morphe_key}, set(cache.entries))
 
         app.effective_cli_argsf = "reseam-cli"
-        self.assertNotIn(app.get_download_cache_key(), cache)
-        with patch.object(type(patcher_for("reseam-cli")), "split_inputs", morphe_key[2]):
-            self.assertEqual(morphe_key, app.get_download_cache_key())
+        self.assertNotIn(app.get_download_cache_key(config), cache.entries)
+        with patch.object(type(patcher_for("reseam-cli")), "split_inputs", morphe_key.split_inputs):
+            self.assertEqual(morphe_key, app.get_download_cache_key(config))
+
+    def test_apk_cache_isolates_requested_variant_and_fallback_candidates(self) -> None:
+        """Matching source and version alone cannot identify an APK build."""
+        app = APP.__new__(APP)
+        app.app_version = "1.0"
+        app.download_source = "https://example.test/app"
+        app.package_name = "example.app"
+        app.effective_cli_argsf = "reseam-cli"
+        app.compatible_version_codes = {"1.0": {Arch.ARM64_V8A: {10}, Arch.X86: {20}}}
+        app.archs_to_build = ["x86", "x86_64"]
+        config = _apk_cache_config()
+        original = app.get_download_cache_key(config)
+        # APKMirror's resolver uses arm64 for a multi-ABI request, even if it isn't listed here.
+        app.compatible_version_codes["1.0"][Arch.ARM64_V8A] = {11}
+        self.assertNotEqual(original, app.get_download_cache_key(config))
+        app.archs_to_build = ["x86"]
+        explicit = app.get_download_cache_key(config)
+        self.assertNotEqual(original, explicit)
+        self.assertNotEqual(explicit, app.get_download_cache_key(config, candidates=("1.0", "0.9")))
+        app.package_name = "example.different"
+        self.assertNotEqual(explicit, app.get_download_cache_key(config))
 
     def test_resource_cache_separates_filters_and_reuses_equal_requests(self: Self) -> None:
         """Apps sharing a release can require different assets without duplicate fetches."""
