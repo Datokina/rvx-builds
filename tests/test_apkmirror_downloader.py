@@ -41,12 +41,6 @@ def _config(temp_folder: Path) -> BuilderConfig:
 class APKMirrorDownloaderTests(TestCase):
     """Verify APKMirror can fall back from HTTP scraping to CloakBrowser."""
 
-    def setUp(self: Self) -> None:
-        """Keep Morphe's resolver offline unless a test answers it."""
-        resolver = patch("src.downloader.apkmirror.resolve_download_page", return_value="")
-        self.resolver = resolver.start()
-        self.addCleanup(resolver.stop)
-
     def test_default_user_agent_uses_valid_khtml_token(self: Self) -> None:
         """A typo in the shared UA made requests look like an impossible browser."""
         user_agent = request_header["User-Agent"]
@@ -195,6 +189,7 @@ class APKMirrorDownloaderTests(TestCase):
                 effective_cli_argsf="morphe-cli",
                 compatible_version_codes={"11.95.1-release-ripped.0": {"arm64-v8a": {311950100}, "x86": {311950101}}},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
 
@@ -232,6 +227,7 @@ class APKMirrorDownloaderTests(TestCase):
         get_page.assert_called_once_with(
             "https://www.apkmirror.com/apk/x-corp/twitter/x-11-95-1-release-0-release/",
             {311950100},
+            target_abis=["arm64-v8a"],
         )
         self.assertEqual("TWITTER_PIKO.apkm", file_name)
         self.assertEqual("https://example.test/download.php?id=1", download_url)
@@ -337,6 +333,59 @@ class APKMirrorDownloaderTests(TestCase):
         self.assertEqual(f"{APK_MIRROR_BASE_URL}/download/short-code/", short_code)
         self.assertEqual(best, unmatched)
 
+    def test_specific_version_filters_abis_before_version_code_and_apk_preference(self: Self) -> None:
+        """A 32-bit APK cannot win an arm64 build even if its code is preferred."""
+        release = f"{APK_MIRROR_BASE_URL}/apk/google-inc/youtube-music/youtube-music-9-35-54-release/"
+        listing = """
+            <div class="tab-pane noPadding">
+                <div class="table-row headerFont">
+                    <span class="apkm-badge">APK</span>
+                    <a class="accent_color" href="/v7/">Download</a>
+                    <span class="colorLightBlack">93554230</span> armeabi-v7a nodpi
+                </div>
+                <div class="table-row headerFont">
+                    <span class="apkm-badge">BUNDLE</span>
+                    <a class="accent_color" href="/v8/">Download</a>
+                    <span class="colorLightBlack">93554240</span> arm64-v8a, x86_64 480dpi
+                </div>
+            </div>
+        """
+        app = cast(
+            "APP",
+            SimpleNamespace(
+                archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
+                compatible_version_codes={"9.35.54": {"arm64-v8a": {93554230}}},
+            ),
+        )
+        with TemporaryDirectory() as tmp_dir:
+            downloader = ApkMirror(_config(Path(tmp_dir)))
+            with (
+                patch.object(downloader, "_extract_source", return_value=listing),
+                patch.object(downloader, "extract_download_link_for_app") as extract,
+            ):
+                downloader.specific_version(app, "9.35.54", release)
+                extract.assert_called_once_with(f"{APK_MIRROR_BASE_URL}/v8/", app)
+                with self.assertRaisesRegex(VersionNotFoundError, "requested ABIs x86"):
+                    downloader.get_download_page(release, target_abis=["x86"])
+
+    def test_get_download_page_keeps_explicitly_abi_independent_variants(self: Self) -> None:
+        """Noarch and universal listings are eligible even with an explicit ABI target."""
+        with TemporaryDirectory() as tmp_dir:
+            downloader = ApkMirror(_config(Path(tmp_dir)))
+            for arch in ("noarch", "universal"):
+                listing = f"""
+                    <div class="tab-pane noPadding">
+                        <div class="table-row headerFont">
+                            <span class="apkm-badge">APK</span>
+                            <a class="accent_color" href="/neutral/">Download</a> {arch}
+                        </div>
+                    </div>
+                """
+                with self.subTest(arch=arch), patch.object(downloader, "_extract_source", return_value=listing):
+                    result = downloader.get_download_page(APK_MIRROR_BASE_URL, target_abis=["x86"])
+                    self.assertEqual(f"{APK_MIRROR_BASE_URL}/neutral/", result)
+
     def test_get_download_page_handles_reversed_multi_class_ordering(self: Self) -> None:
         """CSS conjunction selector matches multi-class elements regardless of token order.
 
@@ -424,6 +473,7 @@ class APKMirrorDownloaderTests(TestCase):
                 effective_cli_argsf="revanced-cli",
                 compatible_version_codes={},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
 
@@ -467,6 +517,7 @@ class APKMirrorDownloaderTests(TestCase):
                 effective_cli_argsf="revanced-cli",
                 compatible_version_codes={},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
 
@@ -604,7 +655,7 @@ class APKMirrorDownloaderTests(TestCase):
 
     @staticmethod
     def _twitter_app() -> APP:
-        """Build the APP fields the resolver and latest-release paths read."""
+        """Build the APP fields the latest-release tests use."""
         return cast(
             "APP",
             SimpleNamespace(
@@ -613,31 +664,9 @@ class APKMirrorDownloaderTests(TestCase):
                 download_source="https://www.apkmirror.com/apk/x-corp/twitter/x",
                 compatible_version_codes={"12.43.0-prod.01": {"arm64-v8a": {312430001}}},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
-
-    def test_resolver_variant_page_resolves_to_its_release_page(self: Self) -> None:
-        """A resolver answer on a variant page of the requested version is used as the release page."""
-        self.resolver.return_value = (
-            "https://www.apkmirror.com/apk/x-corp/twitter/x-12-43-0-prod-01-release/"
-            "x-12-43-0-prod-01-3-android-apk-download/"
-        )
-
-        page = ApkMirror._resolver_release_page(self._twitter_app(), "12.43.0-prod.01")
-
-        self.assertEqual("https://www.apkmirror.com/apk/x-corp/twitter/x-12-43-0-prod-01-release/", page)
-        self.resolver.assert_called_once_with("com.twitter.android", "12.43.0-prod.01", "arm64-v8a", 312430001)
-
-    def test_resolver_answer_for_another_version_or_listing_is_ignored(self: Self) -> None:
-        """Only a release of the requested version inside the source listing is trusted."""
-        for answer in (
-            "https://www.apkmirror.com/apk/x-corp/twitter/x-12-45-1-prod-01-release/",
-            "https://www.apkmirror.com/apk/x-corp/twitter-tv/x-12-43-0-prod-01-release/",
-            "https://google.com/search?q=com.twitter.android",
-        ):
-            with self.subTest(answer=answer):
-                self.resolver.return_value = answer
-                self.assertEqual("", ApkMirror._resolver_release_page(self._twitter_app(), "12.43.0-prod.01"))
 
     def test_latest_version_uses_app_exists_release_in_source_listing(self: Self) -> None:
         """APKMirror's API names the latest stable release without scraping the listing."""

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from typing import Any, Self, cast
-from urllib.parse import urlsplit
 lazy from collections.abc import Collection
 
 import turbohtml
@@ -11,7 +10,6 @@ from loguru import logger
 from src.apks.variant_sorter import Arch, Density, VariantSorter
 from src.apks.version_sorter import VersionSorter
 from src.downloader.download import Downloader
-from src.downloader.morphe_resolver import resolve_download_page
 from src.downloader.sources import APK_MIRROR_BASE_URL
 from src.exceptions import APKMirrorAPKDownloadError, ScrapingError, VersionNotFoundError
 from src.patchers import patcher_for
@@ -30,9 +28,6 @@ LISTING_PAGES = 3
 CATEGORY_SEGMENT = 2
 # `secondary` builds are alternate packages.
 UNSTABLE_RELEASE_MARKERS = ("alpha", "beta", "secondary")
-DEFAULT_RESOLVER_ABI = "arm64-v8a"
-# A variant page's parent is its release page.
-VARIANT_PAGE_MARKER = "-android-apk-download"
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,13 +140,14 @@ class ApkMirror(Downloader):
         preserve_bundle = ".apkm" in patcher_for(app.effective_cli_argsf).split_inputs
         return self._extract_download_link(page, app.app_name, preserve_bundle=preserve_bundle)
 
-    def get_download_page(self: Self, main_page: str, version_codes: Collection[int] = ()) -> str:
-        """Function to get the download page in apk_mirror.
-
-        :param main_page: Main Download Page in APK mirror(Index)
-        :param version_codes: Version codes the patches target, preferred over arch and density
-        :return:
-        """
+    def get_download_page(
+        self: Self,
+        main_page: str,
+        version_codes: Collection[int] = (),
+        *,
+        target_abis: Collection[str] = (),
+    ) -> str:
+        """Select a compatible variant, preferring patch-targeted version codes."""
         try:
             main_page_doc = turbohtml.parse(self._extract_source(main_page))
             variants_container = main_page_doc.select_one(".tab-pane.noPadding")
@@ -183,7 +179,7 @@ class ApkMirror(Downloader):
                 MirrorVariant(
                     type="".join(badge.strings),
                     url=f"{APK_MIRROR_BASE_URL}{accent.attr('href')}",
-                    archs=VariantSorter.parse_archs(text, delimiter=None),
+                    archs=VariantSorter.parse_archs(text.replace(",", " "), delimiter=None),
                     density=VariantSorter.parse_density(text),
                     # The variant cell shows the version code in a plain colorLightBlack span, next to the date span.
                     codes=frozenset(
@@ -198,14 +194,7 @@ class ApkMirror(Downloader):
             msg = "Unable to extract download page"
             raise APKMirrorAPKDownloadError(msg, url=main_page)
 
-        # Variants of one version are separate builds, so patch fingerprints only match the targeted codes.
-        if version_codes:
-            matching = [v for v in variants if v.codes & set(version_codes)]
-            if matching:
-                variants = matching
-            else:
-                logger.warning(f"No APKMirror variant matches version codes {sorted(version_codes)} on {main_page}")
-
+        variants = self._eligible_variants(variants, main_page, version_codes, target_abis)
         # Prefer APK over BUNDLE, then the best arch and density.
         selected = max(
             variants,
@@ -214,6 +203,30 @@ class ApkMirror(Downloader):
         logger.debug(f"Selected APKMirror variant with version codes {sorted(selected.codes)}: {selected.url}")
         self.apk_type = selected.type
         return selected.url
+
+    @staticmethod
+    def _eligible_variants(
+        variants: list[MirrorVariant],
+        main_page: str,
+        version_codes: Collection[int],
+        target_abis: Collection[str],
+    ) -> list[MirrorVariant]:
+        """Require a compatible ABI before preferring patch-targeted builds."""
+        if target_abis:
+            variants = [variant for variant in variants if VariantSorter.supports(variant.archs, target_abis)]
+            if not variants:
+                msg = f"No APKMirror variant matches requested ABIs {', '.join(target_abis)}"
+                raise VersionNotFoundError(msg, url=main_page)
+
+        # Variants of one version are separate builds, so patch fingerprints only match the targeted codes.
+        if version_codes:
+            matching = [v for v in variants if v.codes & set(version_codes)]
+            if matching:
+                variants = matching
+            else:
+                logger.warning(f"No APKMirror variant matches version codes {sorted(version_codes)} on {main_page}")
+
+        return variants
 
     @staticmethod
     def _version_matches_title(version: str, title: str) -> bool:
@@ -270,36 +283,6 @@ class ApkMirror(Downloader):
             if self._version_matches_title(version, " ".join(title.stripped_strings)):
                 return f"{APK_MIRROR_BASE_URL}{download_link.attrs['href']}"
         return None
-
-    @staticmethod
-    def _release_page_of(url: str) -> str:
-        """Return the APKMirror release page a resolver answer points into, or an empty string."""
-        parts = urlsplit(url)
-        if f"{parts.scheme}://{parts.hostname}" != APK_MIRROR_BASE_URL:
-            return ""
-        path = parts.path.rstrip("/")
-        if VARIANT_PAGE_MARKER in path:
-            path = path.rsplit("/", 1)[0]
-        return f"{APK_MIRROR_BASE_URL}{path}/" if path.endswith("-release") else ""
-
-    @staticmethod
-    def _resolver_release_page(app: APP, version: str) -> str:
-        """Ask Morphe's resolver for the release page of a version, which also covers renamed release slugs."""
-        if version == "latest":
-            return ""
-        abi = app.archs_to_build[0] if len(app.archs_to_build) == 1 else DEFAULT_RESOLVER_ABI
-        codes = VersionSorter.target_codes(app.compatible_version_codes, version, [abi])
-        code = next(iter(codes)) if len(codes) == 1 else None
-        # APKMirror lists `release-ripped` versions under the upstream `release` name.
-        page = resolve_download_page(app.package_name, version.replace("-ripped", ""), abi, code)
-        release_page = ApkMirror._release_page_of(page)
-        # Trust only a release of this version in the source's listing.
-        expected = ApkMirror._guess_release_url("", version)
-        listing = APK_MIRROR_BASE_URL + ApkMirror._listing_path(app.download_source)
-        if release_page.startswith(listing) and release_page.endswith(expected):
-            logger.debug(f"Morphe resolver found {app.app_name} {version}: {release_page}")
-            return release_page
-        return ""
 
     @staticmethod
     def app_exists(package_name: str) -> dict[str, Any]:
@@ -390,11 +373,9 @@ class ApkMirror(Downloader):
         :return: Version of downloaded apk
         """
         if not main_page:
-            # Release slugs can differ from the source slug, so resolve before guessing.
-            main_page = self._resolver_release_page(app, version) or self._find_specific_version_page(app, version)
-        # Only codes for the built archs count, so a missing arm64 build cannot fall through to another arch's build.
+            main_page = self._find_specific_version_page(app, version)
         target_codes = VersionSorter.target_codes(app.compatible_version_codes, version, app.archs_to_build)
-        download_page = self.get_download_page(main_page, target_codes)
+        download_page = self.get_download_page(main_page, target_codes, target_abis=app.target_abis or ())
         if version == "latest":
             try:
                 logger.info(f"Trying to resolve {app.app_name} version.")
