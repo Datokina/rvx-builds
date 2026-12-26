@@ -308,8 +308,27 @@ class BuilderFailureTests(TestCase):
         write_changelog.assert_called_once()
         generate_obtainium.assert_called_once()
 
+    def test_main_does_not_publish_after_metadata_fetch_failure(self: Self) -> None:
+        """A failed metadata fetch must stop before patching or replacing prior records."""
+        env = SimpleNamespace(read_env=lambda: None)
+        config = SimpleNamespace(apps=["youtube"], dry_run=False)
+        with (
+            patch("main.Env", return_value=env),
+            patch("main.BuilderConfig", return_value=config),
+            patch("main.Downloader.extra_downloads"),
+            patch("main.check_java"),
+            patch("main.delete_old_changelog"),
+            patch("main.load_older_updates", side_effect=OSError("503 Backend.max_conn reached")),
+            patch("main.process_single_app") as build_app,
+            patch("main.write_changelog_to_file") as write_changelog,
+            self.assertRaisesRegex(OSError, "Backend.max_conn reached"),
+        ):
+            builder_main.main()
+        build_app.assert_not_called()
+        write_changelog.assert_not_called()
+
     def test_main_fails_when_no_app_builds(self: Self) -> None:
-        """A run with zero successful apps must fail because it produced no usable release output."""
+        """Old update records must not turn a failed preferred-app build green."""
         env = SimpleNamespace(read_env=lambda: None)
         config = SimpleNamespace(
             apps=["youtube", "reddit"],
@@ -325,7 +344,7 @@ class BuilderFailureTests(TestCase):
             patch("main.Downloader.extra_downloads"),
             patch("main.check_java"),
             patch("main.delete_old_changelog"),
-            patch("main.load_older_updates", return_value={}),
+            patch("main.load_older_updates", return_value={"youtube": {"old": True}, "reddit": {"old": True}}),
             patch("main.process_single_app", side_effect=PatchingFailedError("patch failed")),
             patch("main.write_changelog_to_file"),
             patch("main.generate_obtainium_export"),
@@ -384,6 +403,7 @@ class ParallelProcessingTests(TestCase):
                 builder_main._build_caches(),
                 updates,
                 [],
+                set(),
             )
 
         self.assertEqual(executor.shutdown_calls, [(True, False)])
@@ -404,6 +424,7 @@ class ParallelProcessingTests(TestCase):
                 builder_main._build_caches(),
                 updates,
                 [],
+                set(),
             )
 
         self.assertEqual(set(updates), {"youtube"})
